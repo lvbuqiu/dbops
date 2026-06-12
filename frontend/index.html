@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>dbops — 数据库运维管理平台</title>
+  <link rel="stylesheet" href="/frontend/css/style.css">
+</head>
+<body>
+
+<!-- ==================== 登录页 ==================== -->
+<div id="loginPage" class="login-page" style="display:none;">
+  <div class="login-card">
+    <div class="login-logo">🗄️ dbops</div>
+    <div class="login-subtitle" id="loginSubtitle">数据库运维管理平台</div>
+
+    <div id="loginMsg" class="status-msg"></div>
+
+    <!-- 登录模式 -->
+    <form id="loginForm">
+      <div class="form-group">
+        <label class="form-label">用户名</label>
+        <input type="text" class="form-input" id="loginUser" placeholder="admin" autocomplete="username" required>
+      </div>
+      <div class="form-group">
+        <label class="form-label">密码</label>
+        <input type="password" class="form-input" id="loginPass" placeholder="admin123" autocomplete="current-password" required>
+      </div>
+      <button type="submit" class="btn btn-primary">登 录</button>
+    </form>
+
+    <!-- 注册模式 -->
+    <form id="regForm" style="display:none;">
+      <div class="form-group">
+        <label class="form-label">用户名</label>
+        <input type="text" class="form-input" id="regUser" placeholder="请输入用户名" required minlength="2" maxlength="32">
+      </div>
+      <div class="form-group">
+        <label class="form-label">密码</label>
+        <input type="password" class="form-input" id="regPass" placeholder="至少 6 位" required minlength="6">
+      </div>
+      <div class="form-group">
+        <label class="form-label">确认密码</label>
+        <input type="password" class="form-input" id="regPass2" placeholder="再输一遍" required minlength="6">
+      </div>
+      <button type="submit" class="btn btn-primary">注 册</button>
+    </form>
+
+    <div class="login-switch">
+      <span id="switchLabel">没有账号？</span>
+      <a id="switchLink">去注册</a>
+    </div>
+  </div>
+</div>
+
+<!-- ==================== 管理后台 ==================== -->
+<div id="appPage" style="display:none;">
+  <div id="app">
+    <!-- 侧边栏 -->
+    <aside class="sidebar">
+      <div class="sidebar-logo">
+        <span class="icon">🗄️</span> dbops
+      </div>
+      <nav class="sidebar-nav">
+        <a data-page="datasource" class="active">
+          <span class="nav-icon">📊</span> 数据源
+        </a>
+        <a data-page="sqlrunner">
+          <span class="nav-icon">⚡</span> SQL 执行
+        </a>
+        <a data-page="audit">
+          <span class="nav-icon">📋</span> 审计日志
+        </a>
+      </nav>
+      <div class="sidebar-user">
+        <span class="user-name" id="sidebarUser">—</span>
+        <button class="btn-logout" id="btnLogout">退出</button>
+      </div>
+    </aside>
+
+    <!-- 主区域 -->
+    <main class="main" id="mainContent">
+      <!-- ===== 数据源管理页 ===== -->
+      <div class="page active" id="page-datasource">
+        <div class="page-title">数据源管理</div>
+        <div class="page-desc">管理需要运维的数据库连接，支持 MySQL</div>
+
+        <div class="toolbar">
+          <button class="btn btn-primary" id="btnAddDS">+ 添加数据源</button>
+          <button class="btn btn-outline btn-sm" id="btnRefreshDS">刷新</button>
+        </div>
+
+        <div class="card">
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>ID</th><th>名称</th><th>类型</th><th>主机</th><th>端口</th><th>数据库</th><th>创建者</th><th>操作</th>
+                </tr>
+              </thead>
+              <tbody id="dsTableBody"><tr><td colspan="8" class="loading">加载中…</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- ===== SQL 执行页 ===== -->
+      <div class="page" id="page-sqlrunner">
+        <div class="page-title">SQL 执行</div>
+        <div class="page-desc">选择数据源，编写并执行 SQL 查询</div>
+
+        <div id="sqlMsg" class="status-msg"></div>
+
+        <div class="card">
+          <div class="form-group">
+            <label class="form-label">选择数据源</label>
+            <select class="form-select" id="sqlDsSelect">
+              <option value="">— 请选择数据源 —</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label class="form-label">SQL 语句</label>
+            <textarea class="sql-editor" id="sqlEditor"
+              placeholder="SELECT * FROM mysql.user LIMIT 10;&#10;SHOW DATABASES;&#10;SELECT VERSION();"></textarea>
+            <p class="form-hint">⚠️ 禁止 DROP、TRUNCATE、ALTER、DELETE、UPDATE、INSERT、CREATE 等写操作</p>
+          </div>
+          <button class="btn btn-primary" id="btnRunSQL">▶ 执行</button>
+        </div>
+
+        <div class="result-wrap" id="sqlResultWrap" style="display:none;">
+          <div class="result-meta">
+            <span id="sqlResultInfo"></span>
+          </div>
+          <div class="result-scroll">
+            <table>
+              <thead id="sqlResultHead"></thead>
+              <tbody id="sqlResultBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- ===== 审计日志页 ===== -->
+      <div class="page" id="page-audit">
+        <div class="page-title">审计日志</div>
+        <div class="page-desc">所有 SQL 执行记录，包含操作人、时间、语句和结果</div>
+
+        <div class="card">
+          <div class="toolbar" style="margin-bottom:12px;">
+            <button class="btn btn-outline btn-sm" id="btnRefreshAudit">刷新</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>ID</th><th>操作人</th><th>操作类型</th><th>数据源</th><th>详情</th><th>状态</th><th>时间</th>
+                </tr>
+              </thead>
+              <tbody id="auditTableBody"><tr><td colspan="7" class="loading">加载中…</td></tr></tbody>
+            </table>
+          </div>
+          <div class="pagination" id="auditPagination"></div>
+        </div>
+      </div>
+    </main>
+  </div>
+</div>
+
+<!-- ==================== 添加/编辑数据源模态框 ==================== -->
+<div class="modal-overlay" id="dsModal">
+  <div class="modal">
+    <div class="modal-title" id="dsModalTitle">添加数据源</div>
+    <div id="dsModalMsg" class="status-msg"></div>
+    <form id="dsForm">
+      <input type="hidden" id="dsEditId">
+      <div class="form-row">
+        <div class="form-group">
+          <label class="form-label">名称 *</label>
+          <input type="text" class="form-input" id="dsName" placeholder="如：生产MySQL" required>
+        </div>
+        <div class="form-group" style="max-width:120px;">
+          <label class="form-label">类型</label>
+          <select class="form-select" id="dsType">
+            <option value="mysql">MySQL</option>
+            <option value="postgres" disabled>PostgreSQL (即将支持)</option>
+          </select>
+        </div>
+      </div>
+      <div class="form-row">
+        <div class="form-group">
+          <label class="form-label">主机 *</label>
+          <input type="text" class="form-input" id="dsHost" placeholder="127.0.0.1" required>
+        </div>
+        <div class="form-group" style="max-width:100px;">
+          <label class="form-label">端口 *</label>
+          <input type="number" class="form-input" id="dsPort" value="3306" required>
+        </div>
+      </div>
+      <div class="form-row">
+        <div class="form-group">
+          <label class="form-label">数据库名</label>
+          <input type="text" class="form-input" id="dsDatabase" placeholder="mysql">
+        </div>
+        <div class="form-group">
+          <label class="form-label">用户名 *</label>
+          <input type="text" class="form-input" id="dsUsername" placeholder="root" required>
+        </div>
+      </div>
+      <div class="form-group">
+        <label class="form-label">密码 *</label>
+        <input type="password" class="form-input" id="dsPassword" placeholder="输入密码" required>
+      </div>
+      <div class="form-group">
+        <button type="button" class="btn btn-outline btn-sm" id="btnTestConn">🔗 测试连接</button>
+        <span class="test-result" id="testConnResult"></span>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-outline" id="btnDsCancel">取消</button>
+        <button type="submit" class="btn btn-primary" id="btnDsSave">保存</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- ==================== JS ==================== -->
+<script src="/frontend/js/app.js"></script>
+</body>
+</html>

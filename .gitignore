@@ -1,0 +1,31 @@
+# 配置文件（含密码，不要提交）
+config/config.yaml
+
+# 编译产物
+server.exe
+*.exe
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Go
+*.test
+*.out
+*.prof
+/vendor/
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# Env / Secrets
+.env
+*.env.local
