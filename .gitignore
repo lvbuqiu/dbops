@@ -26,6 +26,9 @@ Thumbs.db
 *.so
 *.dylib
 
+# Logs
+*.log
+
 # Env / Secrets
 .env
 *.env.local
