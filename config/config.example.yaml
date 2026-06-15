@@ -14,3 +14,11 @@ meta_db:
 jwt:
   secret: "change-me-to-a-random-string"
   expire_hours: 24
+
+encryption_key: "change-me-to-a-random-string"  # 用于加密存储数据源密码
+
+backup:
+  backup_dir: "./backups"           # 备份文件存储根目录
+  xtrabackup_path: "xtrabackup"     # xtrabackup 可执行文件路径
+  mysqldump_path: "mysqldump"       # mysqldump 可执行文件路径
+  retention_days: 30                # 默认备份保留天数

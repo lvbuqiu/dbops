@@ -1,6 +1,7 @@
 package main
 
 import (
+	"dbops/internal/backup"
 	"dbops/internal/config"
 	"dbops/internal/handler"
 	"dbops/internal/middleware"
@@ -80,18 +81,49 @@ func main() {
 		// 数据源管理
 		api.GET("/datasource", handler.ListDatasource)
 		api.POST("/datasource", handler.CreateDatasource)
+		api.PUT("/datasource/:id", handler.UpdateDatasource)
+		api.POST("/datasource/test-connection", handler.TestConnectionByParams) // 无状态测试（不创建记录）
 		api.POST("/datasource/:id/test", handler.TestDatasource)
 		api.POST("/datasource/:id/execute", handler.ExecuteSQL)
+		api.GET("/datasource/:id/databases", handler.ListDatabases)
+		api.GET("/datasource/:id/tables", handler.ListTables)
+		api.GET("/datasource/:id/table/:table/structure", handler.GetTableStructure)
+		api.GET("/datasource/:id/table/:table/create-sql", handler.GetCreateTableSQL)
+		api.DELETE("/datasource/:id", handler.DeleteDatasource)
 
-		// 审计日志
-		api.GET("/audit", handler.ListAuditLogs)
-		api.DELETE("/audit", handler.DeleteAuditLogs)
+		// 慢查询日志
+		api.GET("/datasource/:id/slow-log/config", handler.GetSlowLogConfig)
+		api.GET("/datasource/:id/slow-log", handler.GetSlowLog)
+		api.POST("/datasource/:id/slow-log/toggle", handler.ToggleSlowLog)
+		api.PUT("/datasource/:id/slow-log/threshold", handler.SetLongQueryTime)
+
+	// 查询分析（Performance Schema）
+	api.GET("/datasource/:id/query-digest", handler.GetQueryDigestStats)
+
+	// 备份管理
+	api.GET("/backup/config", handler.GetBackupConfig)
+	api.PUT("/backup/config", handler.UpdateBackupConfigHandler)
+	api.PUT("/backup/auto-config", handler.UpdateAutoBackupConfigHandler)
+	api.DELETE("/backup/auto-config/:datasourceId", handler.DeleteAutoBackupConfigHandler)
+	api.GET("/backup/records", handler.ListBackups)
+	api.GET("/backup/records/:backupId", handler.GetBackupDetail)
+	api.POST("/datasource/:id/backup", handler.TriggerBackup)
+	api.DELETE("/backup/records/:backupId", handler.DeleteBackup)
+
+	// 审计日志
+	api.GET("/audit", handler.ListAuditLogs)
+	api.DELETE("/audit", handler.DeleteAuditLogs)
 	}
 
 	addr := fmt.Sprintf(":%d", cfg.Server.Port)
 	fmt.Printf("dbops 服务启动中... http://localhost%s\n", addr)
 	fmt.Println("默认管理员账号: admin / admin123")
 	fmt.Println("配置文件:", configPath)
+
+	// 启动自动备份调度器
+	backup.StartAutoBackupScheduler()
+	defer backup.StopAutoBackupScheduler()
+
 	if err := r.Run(addr); err != nil {
 		log.Fatal("启动失败:", err)
 	}

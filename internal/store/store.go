@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"dbops/internal/config"
+	"dbops/internal/crypto"
 	"dbops/internal/model"
 
 	_ "github.com/go-sql-driver/mysql"
@@ -88,6 +89,24 @@ func migrate() error {
 			success TINYINT(1) DEFAULT 0,
 			created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+
+		`CREATE TABLE IF NOT EXISTS backup_records (
+			id INT AUTO_INCREMENT PRIMARY KEY,
+			datasource_id INT NOT NULL,
+			datasource_name VARCHAR(128) NOT NULL,
+			status VARCHAR(32) NOT NULL DEFAULT 'pending',
+			backup_method VARCHAR(32) NOT NULL DEFAULT 'xtrabackup',
+			backup_type VARCHAR(32) NOT NULL DEFAULT 'full',
+			backup_path VARCHAR(512) NOT NULL DEFAULT '',
+			file_size BIGINT DEFAULT 0,
+			retention_days INT NOT NULL DEFAULT 30,
+			error_message TEXT,
+			started_at DATETIME,
+			finished_at DATETIME,
+			created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+			INDEX idx_datasource_id (datasource_id),
+			INDEX idx_status (status)
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
 	}
 
 	for _, ddl := range tables {
@@ -98,6 +117,12 @@ func migrate() error {
 
 	// 预置管理员账号（仅当不存在时）
 	seedAdmin()
+
+	// 迁移明文密码 → 加密（仅首次处理存量数据）
+	migratePasswords()
+
+	// 补充 backup_method 列（向前兼容旧表结构）
+	_, _ = DB.Exec(`ALTER TABLE backup_records ADD COLUMN backup_method VARCHAR(32) NOT NULL DEFAULT 'xtrabackup' AFTER status`)
 
 	return nil
 }
@@ -166,14 +191,60 @@ func seedAdmin() {
 	_, _ = CreateUser("admin", string(hash))
 }
 
+// migratePasswords 将数据源表中明文密码加密（存量迁移）
+// 尝试解密每条记录：解密成功 → 已是加密，跳过；解密失败 → 明文，执行加密更新
+func migratePasswords() {
+	key := config.Cfg.EncryptionKey
+	rows, err := DB.Query(`SELECT id, password FROM datasources`)
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+
+	type toEncrypt struct {
+		id       int
+		password string
+	}
+	var needsEncrypt []toEncrypt
+
+	for rows.Next() {
+		var id int
+		var pw string
+		if err := rows.Scan(&id, &pw); err != nil {
+			continue
+		}
+		if pw == "" {
+			continue
+		}
+		// 尝试解密：成功 = 已加密跳过，失败 = 明文需加密
+		if _, err := crypto.Decrypt(pw, key); err != nil {
+			needsEncrypt = append(needsEncrypt, toEncrypt{id, pw})
+		}
+	}
+
+	for _, item := range needsEncrypt {
+		encrypted, err := crypto.Encrypt(item.password, key)
+		if err != nil {
+			continue
+		}
+		DB.Exec(`UPDATE datasources SET password = ? WHERE id = ?`, encrypted, item.id)
+	}
+}
+
 // ===================== 数据源操作 =====================
 
 // CreateDatasource 创建数据源，返回新数据源
 func CreateDatasource(ds *model.Datasource) error {
+	// 加密密码后入库
+	encryptedPw, err := crypto.Encrypt(ds.Password, config.Cfg.EncryptionKey)
+	if err != nil {
+		return fmt.Errorf("密码加密失败: %w", err)
+	}
+
 	result, err := DB.Exec(
 		`INSERT INTO datasources (name, type, host, port, database_name, username, password, created_by)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		ds.Name, ds.Type, ds.Host, ds.Port, ds.Database, ds.Username, ds.Password, ds.CreatedBy,
+		ds.Name, ds.Type, ds.Host, ds.Port, ds.Database, ds.Username, encryptedPw, ds.CreatedBy,
 	)
 	if err != nil {
 		return err
@@ -196,6 +267,10 @@ func GetDatasourceByID(id int) (*model.Datasource, error) {
 	if err != nil {
 		return nil, err
 	}
+	// 解密密码（若不是加密格式则保持原值）
+	if decrypted, decErr := crypto.Decrypt(ds.Password, config.Cfg.EncryptionKey); decErr == nil {
+		ds.Password = decrypted
+	}
 	return ds, nil
 }
 
@@ -215,9 +290,50 @@ func ListDatasources() ([]*model.Datasource, error) {
 		if err := rows.Scan(&ds.ID, &ds.Name, &ds.Type, &ds.Host, &ds.Port, &ds.Database, &ds.Username, &ds.Password, &ds.CreatedBy, &ds.CreatedAt); err != nil {
 			return nil, err
 		}
+		// 解密密码
+		if decrypted, decErr := crypto.Decrypt(ds.Password, config.Cfg.EncryptionKey); decErr == nil {
+			ds.Password = decrypted
+		}
 		list = append(list, ds)
 	}
 	return list, rows.Err()
+}
+
+// DeleteDatasource 按 ID 删除数据源
+func DeleteDatasource(id int) error {
+	result, err := DB.Exec(`DELETE FROM datasources WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	affected, _ := result.RowsAffected()
+	if affected == 0 {
+		return fmt.Errorf("数据源不存在")
+	}
+	return nil
+}
+
+// UpdateDatasource 更新数据源信息
+// 如果 Password 为空字符串，则不更新密码字段（留给调用方决定是否更新）
+func UpdateDatasource(ds *model.Datasource) error {
+	result, err := DB.Exec(
+		`UPDATE datasources SET name=?, type=?, host=?, port=?, database_name=?, username=? WHERE id=?`,
+		ds.Name, ds.Type, ds.Host, ds.Port, ds.Database, ds.Username, ds.ID,
+	)
+	if err != nil {
+		return err
+	}
+	affected, _ := result.RowsAffected()
+	if affected == 0 {
+		return fmt.Errorf("数据源不存在")
+	}
+	// 如果密码非空，单独更新密码字段（调用方已加密）
+	if ds.Password != "" {
+		_, err = DB.Exec(`UPDATE datasources SET password=? WHERE id=?`, ds.Password, ds.ID)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ===================== 审计日志操作 =====================
@@ -276,4 +392,184 @@ func ListAuditLogs(page, size int) (*model.PageResult, error) {
 func DeleteAuditLogs() error {
 	_, err := DB.Exec("DELETE FROM audit_logs")
 	return err
+}
+
+// ===================== 备份记录操作 =====================
+
+// CreateBackupRecord 创建备份记录，返回新记录
+func CreateBackupRecord(rec *model.BackupRecord) error {
+	result, err := DB.Exec(
+		`INSERT INTO backup_records (datasource_id, datasource_name, status, backup_method, backup_type, backup_path, retention_days)
+		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		rec.DatasourceID, rec.DatasourceName, rec.Status, rec.BackupMethod, rec.BackupType, rec.BackupPath, rec.RetentionDays,
+	)
+	if err != nil {
+		return err
+	}
+	id, _ := result.LastInsertId()
+	rec.ID = int(id)
+	return nil
+}
+
+// UpdateBackupRecord 更新备份记录（状态、大小、时间、错误信息）
+func UpdateBackupRecord(rec *model.BackupRecord) error {
+	_, err := DB.Exec(
+		`UPDATE backup_records SET status=?, backup_path=?, file_size=?, error_message=?, started_at=?, finished_at=? WHERE id=?`,
+		rec.Status, rec.BackupPath, rec.FileSize, rec.ErrorMessage, rec.StartedAt, rec.FinishedAt, rec.ID,
+	)
+	return err
+}
+
+// GetBackupRecordByID 按 ID 获取备份记录
+func GetBackupRecordByID(id int) (*model.BackupRecord, error) {
+	rec := &model.BackupRecord{}
+	err := DB.QueryRow(
+		`SELECT id, datasource_id, datasource_name, status, backup_method, backup_type, backup_path, file_size, retention_days, error_message, started_at, finished_at, created_at
+		 FROM backup_records WHERE id = ?`, id,
+	).Scan(&rec.ID, &rec.DatasourceID, &rec.DatasourceName, &rec.Status, &rec.BackupMethod, &rec.BackupType,
+		&rec.BackupPath, &rec.FileSize, &rec.RetentionDays, &rec.ErrorMessage,
+		&rec.StartedAt, &rec.FinishedAt, &rec.CreatedAt)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return rec, nil
+}
+
+// ListBackupRecords 分页查询备份记录（按数据源过滤，0=全部）
+func ListBackupRecords(datasourceID, page, size int) (*model.PageResult, error) {
+	var total int
+	var countErr error
+
+	if datasourceID > 0 {
+		countErr = DB.QueryRow("SELECT COUNT(*) FROM backup_records WHERE datasource_id = ?", datasourceID).Scan(&total)
+	} else {
+		countErr = DB.QueryRow("SELECT COUNT(*) FROM backup_records").Scan(&total)
+	}
+	if countErr != nil {
+		return nil, countErr
+	}
+
+	offset := (page - 1) * size
+	var rows *sql.Rows
+	var rowsErr error
+
+	if datasourceID > 0 {
+		rows, rowsErr = DB.Query(
+			`SELECT id, datasource_id, datasource_name, status, backup_method, backup_type, backup_path, file_size, retention_days, error_message, started_at, finished_at, created_at
+			 FROM backup_records WHERE datasource_id = ? ORDER BY id DESC LIMIT ? OFFSET ?`,
+			datasourceID, size, offset)
+	} else {
+		rows, rowsErr = DB.Query(
+			`SELECT id, datasource_id, datasource_name, status, backup_method, backup_type, backup_path, file_size, retention_days, error_message, started_at, finished_at, created_at
+			 FROM backup_records ORDER BY id DESC LIMIT ? OFFSET ?`,
+			size, offset)
+	}
+	if rowsErr != nil {
+		return nil, rowsErr
+	}
+	defer rows.Close()
+
+	var list []*model.BackupRecord
+	for rows.Next() {
+		rec := &model.BackupRecord{}
+		if err := rows.Scan(&rec.ID, &rec.DatasourceID, &rec.DatasourceName, &rec.Status, &rec.BackupMethod, &rec.BackupType,
+			&rec.BackupPath, &rec.FileSize, &rec.RetentionDays, &rec.ErrorMessage,
+			&rec.StartedAt, &rec.FinishedAt, &rec.CreatedAt); err != nil {
+			return nil, err
+		}
+		list = append(list, rec)
+	}
+
+	return &model.PageResult{
+		List:  list,
+		Total: total,
+		Page:  page,
+		Size:  size,
+	}, rows.Err()
+}
+
+// DeleteBackupRecord 删除备份记录
+func DeleteBackupRecord(id int) error {
+	result, err := DB.Exec("DELETE FROM backup_records WHERE id = ?", id)
+	if err != nil {
+		return err
+	}
+	affected, _ := result.RowsAffected()
+	if affected == 0 {
+		return fmt.Errorf("备份记录不存在")
+	}
+	return nil
+}
+
+// GetRunningBackups 获取所有正在运行中的备份记录（防止重复触发）
+func GetRunningBackups() ([]*model.BackupRecord, error) {
+	rows, err := DB.Query(
+		`SELECT id, datasource_id, datasource_name, status, backup_method, backup_type, backup_path, file_size, retention_days, error_message, started_at, finished_at, created_at
+		 FROM backup_records WHERE status = 'running'`,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var list []*model.BackupRecord
+	for rows.Next() {
+		rec := &model.BackupRecord{}
+		if err := rows.Scan(&rec.ID, &rec.DatasourceID, &rec.DatasourceName, &rec.Status, &rec.BackupMethod, &rec.BackupType,
+			&rec.BackupPath, &rec.FileSize, &rec.RetentionDays, &rec.ErrorMessage,
+			&rec.StartedAt, &rec.FinishedAt, &rec.CreatedAt); err != nil {
+			return nil, err
+		}
+		list = append(list, rec)
+	}
+	return list, rows.Err()
+}
+
+// GetExpiredBackups 获取过期备份记录（finished_at < 当前时间 - retention_days 天）
+func GetExpiredBackups() ([]*model.BackupRecord, error) {
+	rows, err := DB.Query(
+		`SELECT id, datasource_id, datasource_name, status, backup_method, backup_type, backup_path, file_size, retention_days, error_message, started_at, finished_at, created_at
+		 FROM backup_records WHERE status = 'success' AND finished_at IS NOT NULL
+		 AND finished_at < DATE_SUB(NOW(), INTERVAL retention_days DAY)`,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var list []*model.BackupRecord
+	for rows.Next() {
+		rec := &model.BackupRecord{}
+		if err := rows.Scan(&rec.ID, &rec.DatasourceID, &rec.DatasourceName, &rec.Status, &rec.BackupMethod, &rec.BackupType,
+			&rec.BackupPath, &rec.FileSize, &rec.RetentionDays, &rec.ErrorMessage,
+			&rec.StartedAt, &rec.FinishedAt, &rec.CreatedAt); err != nil {
+			return nil, err
+		}
+		list = append(list, rec)
+	}
+	return list, rows.Err()
+}
+
+// GetLatestBackup 获取指定数据源最近一次成功的备份记录
+func GetLatestBackup(datasourceID int, method string) (*model.BackupRecord, error) {
+	rec := &model.BackupRecord{}
+	err := DB.QueryRow(
+		`SELECT id, datasource_id, datasource_name, status, backup_method, backup_type, backup_path, file_size, retention_days, error_message, started_at, finished_at, created_at
+		 FROM backup_records
+		 WHERE datasource_id = ? AND backup_method = ? AND status = 'success' AND finished_at IS NOT NULL
+		 ORDER BY finished_at DESC LIMIT 1`,
+		datasourceID, method,
+	).Scan(&rec.ID, &rec.DatasourceID, &rec.DatasourceName, &rec.Status, &rec.BackupMethod, &rec.BackupType,
+		&rec.BackupPath, &rec.FileSize, &rec.RetentionDays, &rec.ErrorMessage,
+		&rec.StartedAt, &rec.FinishedAt, &rec.CreatedAt)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return rec, nil
 }

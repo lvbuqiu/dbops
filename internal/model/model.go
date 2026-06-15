@@ -23,7 +23,7 @@ type Datasource struct {
 	Port      int       `json:"port"`
 	Database  string    `json:"database"`  // 数据库名
 	Username  string    `json:"username"`
-	Password  string    `json:"password"`  // 密码（后续需加密）
+	Password  string    `json:"password"` // 密码（加密存储，响应中会清除）
 	CreatedBy string    `json:"created_by"` // 创建人
 	CreatedAt time.Time `json:"created_at"`
 }
@@ -50,4 +50,23 @@ type PageResult struct {
 	Total int         `json:"total"`
 	Page  int         `json:"page"`
 	Size  int         `json:"size"`
+}
+
+// ===================== 备份记录模型 =====================
+
+// BackupRecord 备份任务记录
+type BackupRecord struct {
+	ID             int        `json:"id"`
+	DatasourceID   int        `json:"datasource_id"`
+	DatasourceName string     `json:"datasource_name"`
+	Status         string     `json:"status"`        // pending / running / success / failed
+	BackupMethod   string     `json:"backup_method"` // xtrabackup / mysqldump
+	BackupType     string     `json:"backup_type"`   // full / incremental
+	BackupPath     string     `json:"backup_path"`
+	FileSize       int64      `json:"file_size"`
+	RetentionDays  int        `json:"retention_days"`
+	ErrorMessage   string     `json:"error_message,omitempty"`
+	StartedAt      *time.Time `json:"started_at,omitempty"`
+	FinishedAt     *time.Time `json:"finished_at,omitempty"`
+	CreatedAt      time.Time  `json:"created_at"`
 }

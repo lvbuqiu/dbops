@@ -278,21 +278,278 @@ td.actions { display: flex; gap: 6px; }
 }
 .sql-editor:focus { border-color: var(--accent); }
 
-/* ---- Result Table (scrollable) ---- */
+/* ---- SQL Split Layout (left editor + right results) ---- */
+#page-sqlrunner.active {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+.sql-split {
+  display: flex;
+  gap: 16px;
+  flex: 1;
+  min-height: 400px;
+  overflow: hidden;
+}
+.sql-left {
+  flex: 0 0 50%;
+  display: flex;
+  flex-direction: column;
+  min-width: 360px;
+  overflow-y: auto;
+}
+.sql-left .card {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  margin-bottom: 0;
+  overflow-y: auto;
+}
+.sql-left .form-group:last-of-type {
+  display: flex;
+  flex-direction: column;
+}
+.sql-left .form-group:last-of-type .sql-editor {
+  min-height: 120px;
+  max-height: 200px;
+}
+.sql-right {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 300px;
+}
+.sql-right .result-wrap {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+}
+.sql-right .result-scroll {
+  flex: 1;
+  max-height: none;
+}
+
+/* ---- Empty result placeholder ---- */
+.result-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  flex: 1;
+  color: var(--text-dim);
+  text-align: center;
+  background: var(--bg-card);
+  border: 2px dashed var(--border);
+  border-radius: var(--radius);
+  line-height: 1.8;
+}
+.result-empty .empty-icon {
+  font-size: 48px;
+  margin-bottom: 12px;
+  opacity: 0.4;
+}
+
+/* ---- Tables list (SQL left panel) ---- */
+.tables-section {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-input);
+  margin-bottom: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+.tables-section:not(.collapsed) {
+  height: 200px;
+  min-height: 160px;
+  max-height: 220px;
+}
+.tables-section.collapsed {
+  height: auto;
+}
+.tables-section.collapsed .tables-body {
+  display: none;
+}
+.tables-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-card);
+  flex-shrink: 0;
+}
+.tables-section.collapsed .tables-header {
+  border-bottom: none;
+}
+.tables-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-dim);
+}
+.tables-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.btn-collapse {
+  width: 22px; height: 22px;
+  padding: 0;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: var(--text-dim);
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+  transition: all var(--transition);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.btn-collapse:hover {
+  color: var(--text);
+  border-color: var(--text-dim);
+}
+.tables-pagination {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.tables-body {
+  overflow-y: auto;
+  flex: 1;
+  padding: 4px 8px;
+}
+.tables-list {}
+.table-item {
+  padding: 4px 8px;
+  font-size: 13px;
+  border-radius: 4px;
+  cursor: default;
+  color: var(--text);
+  transition: background 0.12s;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.table-item:hover {
+  background: rgba(99, 102, 241, 0.1);
+}
+.table-item .table-name {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text);
+}
+.table-item .table-actions {
+  display: flex;
+  gap: 3px;
+  flex-shrink: 0;
+  margin-left: 6px;
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+.table-item:hover .table-actions {
+  opacity: 1;
+}
+.btn-table-data,
+.btn-table-structure {
+  background: var(--bg-hover);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  cursor: pointer;
+  font-size: 12px;
+  line-height: 1;
+  padding: 2px 5px;
+  color: var(--text-dim);
+  transition: all 0.12s;
+}
+.btn-table-data:hover {
+  background: var(--primary);
+  color: #fff;
+  border-color: var(--primary);
+}
+.btn-table-structure:hover {
+  background: var(--warning, #f59e0b);
+  color: #fff;
+  border-color: var(--warning, #f59e0b);
+}
+
 .result-wrap {
   background: var(--bg-card);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   overflow: hidden;
 }
+/* ---- SQL Result Tabs ---- */
+.result-tabs {
+  display: flex;
+  background: var(--bg-input);
+  border-bottom: 1px solid var(--border);
+  overflow-x: auto;
+}
+.result-tab {
+  padding: 7px 14px;
+  font-size: 12px;
+  color: var(--text-dim);
+  border-bottom: 2px solid transparent;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all var(--transition);
+  font-family: "SF Mono","Fira Code","Cascadia Code",monospace;
+}
+.result-tab:hover {
+  color: var(--text);
+  background: rgba(255,255,255,0.03);
+}
+.result-tab.active {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+  background: rgba(79,140,255,0.06);
+}
+.result-tab.error-tab {
+  color: var(--danger);
+}
+.result-tab.error-tab.active {
+  color: var(--danger);
+  border-bottom-color: var(--danger);
+  background: rgba(255,71,87,0.08);
+}
 .result-meta {
-  padding: 10px 14px;
+  padding: 8px 14px;
   font-size: 12px;
   color: var(--text-dim);
   border-bottom: 1px solid var(--border);
   display: flex;
   align-items: center;
-  gap: 16px;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.result-pagination {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+.page-size-select {
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  color: var(--text);
+  padding: 4px 8px;
+  border-radius: var(--radius);
+  font-size: 12px;
+  cursor: pointer;
+  outline: none;
+}
+.truncated-hint {
+  color: var(--warning);
+  font-weight: 600;
 }
 .result-scroll { overflow: auto; max-height: 400px; }
 .result-scroll table { min-width: 100%; }
@@ -301,6 +558,40 @@ td.actions { display: flex; gap: 6px; }
   top: 0;
   background: var(--bg-card);
   z-index: 1;
+}
+
+/* ---- Copy cell (click to copy) ---- */
+.result-scroll tbody td {
+  cursor: pointer;
+  transition: background 0.15s;
+}
+.result-scroll tbody td:hover {
+  background: rgba(99, 102, 241, 0.08);
+}
+.result-scroll tbody td.copied {
+  background: rgba(99, 102, 241, 0.18);
+}
+
+/* ---- Toast notification ---- */
+.toast {
+  position: fixed;
+  bottom: 24px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: #1e2939;
+  color: #fff;
+  padding: 10px 20px;
+  border-radius: 8px;
+  font-size: 13px;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.2s ease, transform 0.2s ease;
+  z-index: 9999;
+  box-shadow: 0 4px 20px rgba(0,0,0,0.3);
+}
+.toast.show {
+  opacity: 1;
+  transform: translateX(-50%) translateY(-4px);
 }
 
 /* ---- Status / Messages ---- */
@@ -427,10 +718,305 @@ td.actions { display: flex; gap: 6px; }
   border-radius: var(--radius);
   font-size: 12px;
   display: none;
+  line-height: 1.5;
 }
 .test-result.show { display: block; }
-.test-result.ok { background: rgba(52,199,89,0.1); color: var(--success); }
-.test-result.fail { background: rgba(255,71,87,0.1); color: var(--danger); }
+.test-result.ok { background: rgba(52,199,89,0.15); color: var(--success); border: 1px solid rgba(52,199,89,0.3); }
+.test-result.fail { background: rgba(255,71,87,0.15); color: var(--danger); border: 1px solid rgba(255,71,87,0.3); }
+
+/* ---- Structure Modal Tabs ---- */
+.structure-tabs .structure-tab.active {
+  background: var(--primary);
+  color: #fff;
+  border-color: var(--primary);
+}
+.structure-panel table th { font-size: 12px; }
+.structure-panel table td { font-size: 12px; font-family: 'SF Mono', 'Fira Code', monospace; }
+
+/* ---- Slow Query Log ---- */
+.slow-config-row {
+  display: flex;
+  gap: 24px;
+  flex-wrap: wrap;
+  padding: 12px 16px;
+  background: var(--bg-input);
+  border-radius: var(--radius);
+}
+.slow-config-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.slow-config-label {
+  font-size: 11px;
+  color: var(--text-dim);
+  text-transform: uppercase;
+}
+.slow-config-value {
+  font-size: 14px;
+  font-weight: 600;
+  font-family: 'SF Mono', 'Fira Code', monospace;
+}
+.slow-config-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 10px;
+}
+.slow-sql-preview {
+  max-width: 400px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+  font-size: 12px;
+  font-family: 'SF Mono', 'Fira Code', monospace;
+  color: var(--text-dim);
+}
+.slow-sql-preview:hover { color: var(--accent); }
+.slow-sql-full {
+  white-space: pre-wrap;
+  word-break: break-all;
+  font-size: 12px;
+  font-family: 'SF Mono', 'Fira Code', monospace;
+  line-height: 1.6;
+  background: var(--bg-input);
+  padding: 8px 10px;
+  border-radius: 4px;
+  max-width: 500px;
+}
+.slow-time-badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 12px;
+  font-size: 12px;
+  font-weight: 600;
+  font-family: 'SF Mono', 'Fira Code', monospace;
+}
+.slow-time-high { background: rgba(255,71,87,0.2); color: var(--danger); }
+.slow-time-mid  { background: rgba(255,183,77,0.2); color: var(--warning); }
+.slow-time-low  { background: rgba(52,199,89,0.15); color: var(--success); }
+
+/* ---- Slow Log Tabs ---- */
+.slow-tabs {
+  display: flex;
+  gap: 0;
+  margin-bottom: 12px;
+  background: var(--bg-input);
+  border-radius: var(--radius);
+  padding: 3px;
+}
+.slow-tab {
+  flex: 1;
+  text-align: center;
+  padding: 8px 16px;
+  border-radius: var(--radius);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  color: var(--text-dim);
+  transition: background 0.15s, color 0.15s;
+}
+.slow-tab:hover { color: var(--text); }
+.slow-tab.active {
+  background: var(--bg);
+  color: var(--accent);
+}
+
+/* ---- Digest Table ---- */
+.digest-sql-cell {
+  max-width: 300px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+  font-size: 11px;
+  font-family: 'SF Mono', 'Fira Code', monospace;
+  color: var(--text-dim);
+}
+.digest-sql-cell:hover { color: var(--accent); }
+.digest-sql-expanded {
+  white-space: pre-wrap;
+  word-break: break-all;
+  font-size: 11px;
+  font-family: 'SF Mono', 'Fira Code', monospace;
+  line-height: 1.6;
+  background: var(--bg-input);
+  padding: 6px 8px;
+  border-radius: 4px;
+  max-width: 400px;
+}
+.digest-num { font-family: 'SF Mono', 'Fira Code', monospace; font-size: 12px; }
+
+/* ---- 备份管理 ---- */
+/* 统计概览条 */
+.backup-stats-bar {
+  display: flex;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.backup-stat-item {
+  flex: 1;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 14px 16px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  transition: all var(--transition);
+}
+.backup-stat-item:hover {
+  border-color: var(--accent);
+  transform: translateY(-1px);
+}
+.backup-stat-icon {
+  font-size: 22px;
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.backup-stat-icon.total  { background: rgba(79,140,255,0.12); }
+.backup-stat-icon.success { background: rgba(52,199,89,0.12); }
+.backup-stat-icon.failed  { background: rgba(255,71,87,0.12); }
+.backup-stat-icon.today   { background: rgba(255,183,77,0.12); }
+.backup-stat-info { min-width: 0; }
+.backup-stat-value {
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+}
+.backup-stat-label {
+  font-size: 11px;
+  color: var(--text-dim);
+  margin-top: 2px;
+}
+
+/* 分区标题 */
+.backup-section-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding-bottom: 10px;
+  border-bottom: 2px solid var(--border);
+  font-size: 15px;
+  font-weight: 600;
+}
+.backup-section-header .section-badge {
+  background: var(--accent);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 10px;
+  letter-spacing: 0.5px;
+}
+
+/* 工具状态条 */
+.backup-tool-status {
+  display: flex;
+  gap: 16px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+.backup-tool-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+.backup-tool-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.backup-tool-dot.ok  { background: var(--success); }
+.backup-tool-dot.err { background: var(--danger); }
+.backup-tool-dot.na  { background: var(--text-dim); }
+.backup-tool-name {
+  color: var(--text-dim);
+  font-family: 'SF Mono', 'Fira Code', monospace;
+  font-size: 11px;
+}
+.backup-tool-value { color: var(--text); }
+
+/* 表格行增强 */
+#backupBody tr:hover td {
+  background: rgba(255,255,255,0.03);
+}
+#backupBody td:first-child {
+  color: var(--text-dim);
+  font-family: 'SF Mono', 'Fira Code', monospace;
+  font-size: 12px;
+}
+/* 运行中行闪烁 */
+.has-row-running td {
+  animation: backup-pulse 2s ease-in-out infinite;
+}
+@keyframes backup-pulse {
+  0%, 100% { background: transparent; }
+  50% { background: rgba(79,140,255,0.04); }
+}
+/* 大小列右对齐 */
+#backupBody td:nth-child(5) {
+  text-align: right;
+  font-family: 'SF Mono', 'Fira Code', monospace;
+  font-size: 12px;
+}
+
+.backup-status-badge {
+  display: inline-block;
+  padding: 2px 10px;
+  border-radius: 12px;
+  font-size: 12px;
+  font-weight: 500;
+}
+.backup-status-success { background: rgba(52,199,89,0.15); color: var(--success); }
+.backup-status-running { background: rgba(79,140,255,0.15); color: var(--accent); }
+.backup-status-failed  { background: rgba(255,71,87,0.15);  color: var(--danger); }
+.backup-status-pending { background: rgba(139,143,163,0.15); color: var(--text-dim); }
+.backup-status-expired { background: rgba(139,143,163,0.1);  color: var(--text-dim); text-decoration: line-through; }
+
+.backup-method-group {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  padding: 4px 0;
+}
+.backup-method-label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  font-size: 12px;
+  font-family: 'SF Mono', 'Fira Code', monospace;
+  cursor: pointer;
+  transition: all var(--transition);
+}
+.backup-method-label:hover {
+  border-color: var(--accent);
+  background: rgba(79,140,255,0.05);
+}
+.backup-method-label input[type="radio"] {
+  accent-color: var(--accent);
+  margin: 0;
+}
+.backup-method-label:has(input:checked) {
+  border-color: var(--accent);
+  background: rgba(79,140,255,0.1);
+  color: var(--accent);
+}
 
 /* ---- Responsive ---- */
 @media (max-width: 768px) {

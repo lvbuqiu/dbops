@@ -68,6 +68,12 @@
         <a data-page="sqlrunner">
           <span class="nav-icon">⚡</span> SQL 执行
         </a>
+        <a data-page="slowlog">
+          <span class="nav-icon">🐢</span> 慢查询日志
+        </a>
+        <a data-page="backup">
+          <span class="nav-icon">💾</span> 备份管理
+        </a>
         <a data-page="audit">
           <span class="nav-icon">📋</span> 审计日志
         </a>
@@ -83,7 +89,7 @@
       <!-- ===== 数据源管理页 ===== -->
       <div class="page active" id="page-datasource">
         <div class="page-title">数据源管理</div>
-        <div class="page-desc">管理需要运维的数据库连接，支持 MySQL</div>
+        <div class="page-desc">管理需要运维的数据库连接，支持 MySQL / PostgreSQL</div>
 
         <div class="toolbar">
           <button class="btn btn-primary" id="btnAddDS">+ 添加数据源</button>
@@ -111,32 +117,375 @@
 
         <div id="sqlMsg" class="status-msg"></div>
 
-        <div class="card">
-          <div class="form-group">
-            <label class="form-label">选择数据源</label>
-            <select class="form-select" id="sqlDsSelect">
-              <option value="">— 请选择数据源 —</option>
-            </select>
+        <div class="sql-split">
+          <!-- 左侧：编辑区 -->
+          <div class="sql-left">
+            <div class="card">
+              <div class="form-row">
+                <div class="form-group" style="flex:1;">
+                  <label class="form-label">选择数据源</label>
+                  <select class="form-select" id="sqlDsSelect">
+                    <option value="">— 请选择数据源 —</option>
+                  </select>
+                </div>
+                <div class="form-group" style="flex:1;">
+                  <label class="form-label">选择数据库</label>
+                  <select class="form-select" id="sqlDbSelect">
+                    <option value="">— 请先选择数据源 —</option>
+                  </select>
+                </div>
+              </div>
+
+              <!-- 数据库表列表 -->
+              <div class="tables-section" id="tablesSection" style="display:none;">
+                <div class="tables-header" id="tablesHeader" style="cursor:pointer;">
+                  <span class="tables-title" id="tablesTitle">表列表</span>
+                  <div class="tables-actions">
+                    <button class="btn-collapse" id="btnCollapseTables" title="收起表列表">−</button>
+                    <div class="tables-pagination" id="tablesPagination">
+                      <button class="btn btn-outline btn-sm" id="btnTablePrev">上一页</button>
+                      <span class="page-info" id="tablePageInfo"></span>
+                      <button class="btn btn-outline btn-sm" id="btnTableNext">下一页</button>
+                    </div>
+                  </div>
+                </div>
+                <div class="tables-body" id="tablesBody">
+                  <div class="tables-list" id="tablesList"></div>
+                </div>
+              </div>
+
+              <div class="form-group">
+                <label class="form-label">SQL 语句</label>
+                <textarea class="sql-editor" id="sqlEditor"
+                  placeholder="SELECT * FROM mysql.user LIMIT 10;&#10;SHOW DATABASES;&#10;SELECT VERSION();"></textarea>
+                <p class="form-hint">⚠️ 禁止 DROP、TRUNCATE、ALTER、CREATE 等写操作</p>
+              </div>
+              <div style="display:flex;align-items:center;gap:12px;">
+                <button class="btn btn-primary" id="btnRunSQL">▶ 执行</button>
+                <div class="form-group" style="margin:0;display:flex;align-items:center;gap:6px;">
+                  <label class="form-label" style="margin:0;white-space:nowrap;font-size:12px;">超时</label>
+                  <select class="form-select" id="sqlTimeout" style="width:auto;padding:4px 8px;font-size:12px;">
+                    <option value="0">默认(30s)</option>
+                    <option value="5">5s</option>
+                    <option value="10">10s</option>
+                    <option value="30">30s</option>
+                    <option value="60">60s</option>
+                    <option value="120">120s</option>
+                    <option value="300">300s</option>
+                    <option value="-1">不限</option>
+                  </select>
+                </div>
+              </div>
+            </div>
           </div>
-          <div class="form-group">
-            <label class="form-label">SQL 语句</label>
-            <textarea class="sql-editor" id="sqlEditor"
-              placeholder="SELECT * FROM mysql.user LIMIT 10;&#10;SHOW DATABASES;&#10;SELECT VERSION();"></textarea>
-            <p class="form-hint">⚠️ 禁止 DROP、TRUNCATE、ALTER、DELETE、UPDATE、INSERT、CREATE 等写操作</p>
+
+          <!-- 右侧：结果区 -->
+          <div class="sql-right">
+            <div class="result-empty" id="sqlResultEmpty">
+              <div class="empty-icon">📋</div>
+              <p>在左侧输入 SQL 并点击执行，<br>结果将显示在这里</p>
+            </div>
+            <div class="result-wrap" id="sqlResultWrap" style="display:none;">
+              <div class="result-tabs" id="sqlResultTabs" style="display:none;"></div>
+              <div class="result-meta">
+                <span id="sqlResultInfo"></span>
+                <span id="sqlTruncatedHint" class="truncated-hint" style="display:none;"></span>
+                <button class="btn btn-outline btn-sm" id="btnDownloadCSV" style="display:none;">📥 下载 CSV</button>
+                <div class="result-pagination" id="sqlPagination" style="display:none;">
+                  <select class="page-size-select" id="sqlPageSize">
+                    <option value="20">20 行/页</option>
+                    <option value="50" selected>50 行/页</option>
+                    <option value="100">100 行/页</option>
+                    <option value="200">200 行/页</option>
+                  </select>
+                  <button class="btn btn-outline btn-sm" id="btnSqlPrev">上一页</button>
+                  <span class="page-info" id="sqlPageInfo"></span>
+                  <button class="btn btn-outline btn-sm" id="btnSqlNext">下一页</button>
+                </div>
+              </div>
+              <div class="result-scroll">
+                <table>
+                  <thead id="sqlResultHead"></thead>
+                  <tbody id="sqlResultBody"></tbody>
+                </table>
+              </div>
+            </div>
           </div>
-          <button class="btn btn-primary" id="btnRunSQL">▶ 执行</button>
+        </div>
+      </div>
+
+      <!-- ===== 慢查询日志页 ===== -->
+      <div class="page" id="page-slowlog">
+        <div class="page-title">慢查询日志</div>
+        <div class="page-desc">查看目标数据库的慢查询记录与查询分析（MySQL: slow_log，PostgreSQL: pg_stat_statements）</div>
+
+        <!-- 数据源选择 -->
+        <div class="card" style="margin-bottom:12px;">
+          <div class="form-row" style="align-items:flex-end;">
+            <div class="form-group" style="flex:1;">
+              <label class="form-label">选择数据源</label>
+              <select class="form-select" id="slowDsSelect">
+                <option value="">— 请选择数据源 —</option>
+              </select>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;">
+              <button class="btn btn-outline btn-sm" id="btnLoadSlowConfig">刷新配置</button>
+            </div>
+          </div>
         </div>
 
-        <div class="result-wrap" id="sqlResultWrap" style="display:none;">
-          <div class="result-meta">
-            <span id="sqlResultInfo"></span>
+        <!-- TAB 切换 -->
+        <div class="slow-tabs" id="slowTabs" style="display:none;">
+          <a class="slow-tab active" data-tab="slowlog-tab">📋 慢查询日志</a>
+          <a class="slow-tab" data-tab="digest-tab">📊 查询分析</a>
+        </div>
+
+        <!-- === TAB: 慢查询日志 === -->
+        <div class="slow-tab-content active" id="tab-slowlog-tab">
+
+        <!-- 配置状态栏 -->
+        <div class="card slow-config-card" id="slowConfigCard" style="display:none;margin-bottom:12px;">
+          <div class="slow-config-row">
+            <div class="slow-config-item">
+              <span class="slow-config-label">状态</span>
+              <span class="slow-config-value" id="slowStatus">—</span>
+            </div>
+            <div class="slow-config-item">
+              <span class="slow-config-label">日志输出</span>
+              <span class="slow-config-value" id="slowLogOutput">—</span>
+            </div>
+            <div class="slow-config-item">
+              <span class="slow-config-label">阈值</span>
+              <span class="slow-config-value" id="slowThreshold">—</span>
+            </div>
+            <div class="slow-config-item">
+              <span class="slow-config-label">日志文件</span>
+              <span class="slow-config-value" id="slowLogFile" style="font-size:11px;">—</span>
+            </div>
           </div>
-          <div class="result-scroll">
+          <div class="slow-config-actions" id="slowConfigActions">
+            <button class="btn btn-sm" id="btnToggleSlow" style="display:none;">开启慢查询</button>
+            <div class="slow-threshold-set" id="slowThresholdSet" style="display:none;align-items:center;gap:6px;">
+              <label style="font-size:12px;white-space:nowrap;">阈值(秒):</label>
+              <input type="number" class="form-input" id="slowThresholdInput" value="1" min="0.01" step="0.1" style="width:70px;padding:4px 8px;font-size:12px;">
+              <button class="btn btn-outline btn-sm" id="btnSetThreshold">设置</button>
+            </div>
+          </div>
+          <div id="slowConfigMsg" class="status-msg" style="margin-top:8px;"></div>
+        </div>
+
+        <!-- 慢查询列表 -->
+        <div class="card" id="slowLogCard" style="display:none;">
+          <div class="table-wrap" style="max-height:60vh;overflow:auto;">
             <table>
-              <thead id="sqlResultHead"></thead>
-              <tbody id="sqlResultBody"></tbody>
+              <thead>
+                <tr>
+                  <th style="width:140px;">执行时间</th>
+                  <th style="width:100px;">耗时</th>
+                  <th style="width:80px;">锁时</th>
+                  <th style="width:70px;">行数</th>
+                  <th style="width:70px;">扫描</th>
+                  <th style="width:80px;">数据库</th>
+                  <th style="width:100px;">用户@主机</th>
+                  <th>SQL 语句</th>
+                </tr>
+              </thead>
+              <tbody id="slowLogBody"><tr><td colspan="8" class="loading">—</td></tr></tbody>
             </table>
           </div>
+          <div class="pagination" id="slowLogPagination" style="margin-top:12px;"></div>
+        </div>
+        </div><!-- /tab-slowlog-tab -->
+
+        <!-- === TAB: 查询分析 === -->
+        <div class="slow-tab-content" id="tab-digest-tab" style="display:none;">
+          <div class="card slow-config-card" id="digestConfigCard" style="margin-bottom:12px;">
+            <div class="slow-config-row">
+              <div class="slow-config-item">
+                <span class="slow-config-label">Performance Schema</span>
+                <span class="slow-config-value" id="digestPSStatus">检查中…</span>
+              </div>
+              <div class="slow-config-item">
+                <span class="slow-config-label">总查询模板数</span>
+                <span class="slow-config-value" id="digestTotal">—</span>
+              </div>
+              <div class="slow-config-item">
+                <span class="slow-config-label">当前阈值</span>
+                <span class="slow-config-value" id="digestThresholdLabel">无</span>
+              </div>
+            </div>
+            <div class="slow-config-actions">
+              <div style="display:flex;align-items:center;gap:8px;">
+                <label style="font-size:12px;white-space:nowrap;">最小耗时(ms):</label>
+                <input type="number" class="form-input" id="digestThresholdInput" value="100" min="0" step="10" style="width:80px;padding:4px 8px;font-size:12px;">
+                <button class="btn btn-outline btn-sm" id="btnDigestRefresh">应用</button>
+              </div>
+              <span style="font-size:11px;color:var(--text-dim);">设为 0 查看全部，设为 100 仅看 &gt;100ms</span>
+            </div>
+            <div id="digestMsg" class="status-msg" style="margin-top:8px;"></div>
+          </div>
+
+          <!-- 查询分析列表 -->
+          <div class="card" id="digestResultCard" style="display:none;">
+            <div class="table-wrap" style="max-height:60vh;overflow:auto;">
+              <table>
+                <thead>
+                  <tr>
+                    <th style="width:60px;">#</th>
+                    <th style="width:80px;">数据库</th>
+                    <th>SQL 模板（已脱敏）</th>
+                    <th style="width:80px;">执行次数</th>
+                    <th style="width:85px;">平均耗时</th>
+                    <th style="width:85px;">最大耗时</th>
+                    <th style="width:85px;">总耗时</th>
+                    <th style="width:90px;">扫描行数</th>
+                    <th style="width:70px;">临时表</th>
+                  </tr>
+                </thead>
+                <tbody id="digestBody"><tr><td colspan="9" class="loading">—</td></tr></tbody>
+              </table>
+            </div>
+            <div class="pagination" id="digestPagination" style="margin-top:12px;"></div>
+          </div>
+        </div><!-- /tab-digest-tab -->
+      </div>
+
+      <!-- ===== 备份管理页 ===== -->
+      <div class="page" id="page-backup">
+        <div class="page-title">备份管理</div>
+        <div class="page-desc">支持 XtraBackup / mysqldump 两种备份方式，自定义保留策略自动清理</div>
+
+        <!-- 统计概览 -->
+        <div class="backup-stats-bar" id="backupStatsBar">
+          <div class="backup-stat-item">
+            <div class="backup-stat-icon total">📋</div>
+            <div class="backup-stat-info">
+              <div class="backup-stat-value" id="statTotal">—</div>
+              <div class="backup-stat-label">备份总数</div>
+            </div>
+          </div>
+          <div class="backup-stat-item">
+            <div class="backup-stat-icon success">✅</div>
+            <div class="backup-stat-info">
+              <div class="backup-stat-value" id="statSuccess" style="color:var(--success);">—</div>
+              <div class="backup-stat-label">成功</div>
+            </div>
+          </div>
+          <div class="backup-stat-item">
+            <div class="backup-stat-icon failed">❌</div>
+            <div class="backup-stat-info">
+              <div class="backup-stat-value" id="statFailed" style="color:var(--danger);">—</div>
+              <div class="backup-stat-label">失败</div>
+            </div>
+          </div>
+          <div class="backup-stat-item">
+            <div class="backup-stat-icon today">📅</div>
+            <div class="backup-stat-info">
+              <div class="backup-stat-value" id="statToday" style="color:var(--warning);">—</div>
+              <div class="backup-stat-label">今日备份</div>
+            </div>
+          </div>
+        </div>
+
+        <div id="backupMsg" class="status-msg"></div>
+
+        <!-- 自动备份配置 -->
+        <div class="card" style="margin-bottom:16px;">
+          <div class="backup-section-header">
+            ⏰ 自动备份
+            <span class="section-badge">定时</span>
+            <span style="flex:1;"></span>
+            <button class="btn btn-sm" style="background:var(--accent);color:#fff;" onclick="addAutoBackupRow()">+ 添加</button>
+          </div>
+          <div id="autoBackupList">
+            <!-- 动态生成 -->
+          </div>
+          <div id="autoBackupMsg" style="margin-top:4px;font-size:12px;"></div>
+        </div>
+
+        <!-- 手工备份 -->
+        <div class="card" style="margin-bottom:16px;">
+          <div class="backup-section-header">
+            🔧 手工备份
+            <span class="section-badge">按需</span>
+          </div>
+          <div class="form-row" style="align-items:flex-end;">
+            <div class="form-group" style="flex:1;">
+              <label class="form-label">选择数据源</label>
+              <select class="form-select" id="backupDsSelect">
+                <option value="">— 请选择数据源 —</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label class="form-label">备份方式</label>
+              <div class="backup-method-group" id="backupMethodGroup">
+                <label class="backup-method-label">
+                  <input type="radio" name="backupMethod" value="mysqldump" checked> mysqldump
+                </label>
+                <label class="backup-method-label">
+                  <input type="radio" name="backupMethod" value="xtrabackup"> xtrabackup
+                </label>
+              </div>
+            </div>
+            <div class="form-group">
+              <label class="form-label">保留天数</label>
+              <input type="number" class="form-input" id="backupRetentionDays" value="30" min="1" max="365" style="width:80px;">
+            </div>
+            <div class="form-group" style="flex:1;min-width:200px;">
+              <label class="form-label">备份目录</label>
+              <input type="text" class="form-input" id="backupDirManual" placeholder="自动（按数据源配置）" style="font-family:monospace;font-size:12px;">
+            </div>
+            <div style="display:flex;align-items:flex-end;gap:8px;">
+              <button class="btn btn-primary" id="btnTriggerBackup">🔒 开始备份</button>
+              <button class="btn btn-outline btn-sm" id="btnBackupRefresh">刷新</button>
+            </div>
+          </div>
+
+          <!-- 工具状态 -->
+          <div class="backup-tool-status">
+            <div class="backup-tool-item">
+              <span class="backup-tool-dot na" id="backupMysqldumpDot"></span>
+              <span class="backup-tool-name">mysqldump</span>
+              <span class="backup-tool-value" id="backupMysqldumpStatus">检查中…</span>
+            </div>
+            <div class="backup-tool-item">
+              <span class="backup-tool-dot na" id="backupXtraDot"></span>
+              <span class="backup-tool-name">xtrabackup</span>
+              <span class="backup-tool-value" id="backupXtraStatus">检查中…</span>
+            </div>
+            <div class="backup-tool-item">
+              <span class="backup-tool-name">默认保留</span>
+              <span class="backup-tool-value" id="backupRetentionLabel">—</span>
+            </div>
+            <div class="backup-tool-item">
+              <span class="backup-tool-name">存储目录</span>
+              <span class="backup-tool-value" style="font-size:11px;">按数据源独立配置</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- 备份记录 -->
+        <div class="card">
+          <div class="backup-section-header" style="margin-bottom:0;">📜 备份记录</div>
+          <div class="table-wrap" style="max-height:55vh;overflow:auto;margin-top:4px;">
+            <table>
+              <thead>
+                <tr>
+                  <th style="width:60px;">ID</th>
+                  <th style="width:110px;">数据源</th>
+                  <th style="width:80px;">状态</th>
+                  <th style="width:85px;">备份方式</th>
+                  <th style="width:90px;">大小</th>
+                  <th style="width:80px;">保留</th>
+                  <th style="width:140px;">开始时间</th>
+                  <th style="width:140px;">完成时间</th>
+                  <th style="width:100px;">操作</th>
+                </tr>
+              </thead>
+              <tbody id="backupBody"><tr><td colspan="9" class="loading">加载中…</td></tr></tbody>
+            </table>
+          </div>
+          <div class="pagination" id="backupPagination" style="margin-top:12px;"></div>
         </div>
       </div>
 
@@ -182,7 +531,7 @@
           <label class="form-label">类型</label>
           <select class="form-select" id="dsType">
             <option value="mysql">MySQL</option>
-            <option value="postgres" disabled>PostgreSQL (即将支持)</option>
+            <option value="postgres">PostgreSQL</option>
           </select>
         </div>
       </div>
@@ -219,6 +568,45 @@
         <button type="submit" class="btn btn-primary" id="btnDsSave">保存</button>
       </div>
     </form>
+  </div>
+</div>
+
+<!-- 表结构模态框 -->
+<div class="modal-overlay" id="tableStructureModal">
+  <div class="modal" style="max-width:700px;">
+    <div class="modal-header">
+      <div>
+        <span class="modal-title" id="tableStructureTitle">表结构</span>
+        <span class="modal-subtitle" id="tableStructureName" style="margin-left:8px;color:var(--text-dim);font-size:13px;"></span>
+      </div>
+      <button class="modal-close" id="btnCloseStructure">&times;</button>
+    </div>
+    <div class="modal-body">
+      <div class="structure-tabs" style="display:flex;gap:4px;margin-bottom:12px;">
+        <button class="btn btn-outline btn-sm structure-tab active" data-tab="structure">表结构</button>
+        <button class="btn btn-outline btn-sm structure-tab" data-tab="create-sql">建表语句</button>
+      </div>
+      <div id="structureTabContent">
+        <!-- 表结构 -->
+        <div class="structure-panel" id="panelStructure">
+          <div class="table-wrap" style="max-height:400px;overflow:auto;">
+            <table>
+              <thead><tr>
+                <th>字段名</th><th>类型</th><th>允许空</th><th>键</th><th>默认值</th><th>额外</th>
+              </tr></thead>
+              <tbody id="structureBody"></tbody>
+            </table>
+          </div>
+        </div>
+        <!-- 建表语句 -->
+        <div class="structure-panel" id="panelCreateSQL" style="display:none;">
+          <pre id="createSQLPre" style="background:var(--bg);padding:12px;border-radius:var(--radius);font-size:12px;white-space:pre-wrap;max-height:400px;overflow:auto;color:var(--text);"></pre>
+        </div>
+      </div>
+      <div style="margin-top:12px;">
+        <button class="btn btn-primary btn-sm" id="btnQueryTable">查询数据（SELECT * LIMIT 100）</button>
+      </div>
+    </div>
   </div>
 </div>
 
