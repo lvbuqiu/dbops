@@ -724,6 +724,24 @@ td.actions { display: flex; gap: 6px; }
 .test-result.ok { background: rgba(52,199,89,0.15); color: var(--success); border: 1px solid rgba(52,199,89,0.3); }
 .test-result.fail { background: rgba(255,71,87,0.15); color: var(--danger); border: 1px solid rgba(255,71,87,0.3); }
 
+/* SSH 配置区域 */
+.ssh-config-section {
+  border-left: 2px solid var(--primary);
+  padding: 8px 0 8px 14px;
+  margin-bottom: 8px;
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  background: rgba(10,132,255,0.04);
+}
+#btnToggleSSH {
+  color: var(--text-dim);
+  border: 1px dashed rgba(255,255,255,0.15);
+  transition: all 0.2s;
+}
+#btnToggleSSH:hover {
+  color: var(--primary);
+  border-color: rgba(10,132,255,0.4);
+}
+
 /* ---- Structure Modal Tabs ---- */
 .structure-tabs .structure-tab.active {
   background: var(--primary);
@@ -922,9 +940,11 @@ td.actions { display: flex; gap: 6px; }
 .backup-tool-status {
   display: flex;
   gap: 16px;
-  margin-top: 12px;
-  padding-top: 12px;
-  border-top: 1px solid var(--border);
+  margin: 8px 0 16px 0;
+  padding: 10px 14px;
+  background: rgba(255,255,255,0.03);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
   flex-wrap: wrap;
 }
 .backup-tool-item {

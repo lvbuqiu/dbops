@@ -30,6 +30,7 @@ func ListDatasource(c *gin.Context) {
 	// 清除密码字段（不暴露给前端）
 	for _, ds := range list {
 		ds.Password = ""
+		ds.SSHPassword = ""
 	}
 
 	c.JSON(http.StatusOK, gin.H{
@@ -64,6 +65,7 @@ func CreateDatasource(c *gin.Context) {
 	}
 
 	ds.Password = "" // 不暴露密码
+	ds.SSHPassword = ""
 	c.JSON(http.StatusOK, gin.H{
 		"code":    0,
 		"message": "创建成功",
@@ -111,6 +113,15 @@ func UpdateDatasource(c *gin.Context) {
 		}
 		req.Password = encrypted
 	}
+	// SSH 密码处理：空字符串 = 不修改；非空 = 加密后更新
+	if req.SSHPassword != "" {
+		encrypted, err := crypto.Encrypt(req.SSHPassword, config.Cfg.EncryptionKey)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "message": "SSH密码加密失败: " + err.Error()})
+			return
+		}
+		req.SSHPassword = encrypted
+	}
 	// 密码为空时 req.Password == ""，store 层会跳过密码字段更新
 
 	if err := store.UpdateDatasource(&req); err != nil {
@@ -119,6 +130,7 @@ func UpdateDatasource(c *gin.Context) {
 	}
 
 	req.Password = "" // 不暴露密码
+	req.SSHPassword = ""
 	c.JSON(http.StatusOK, gin.H{"code": 0, "message": "更新成功", "data": &req})
 }
 

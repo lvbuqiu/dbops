@@ -389,6 +389,39 @@
 
         <div id="backupMsg" class="status-msg"></div>
 
+        <!-- 工具状态 & 存储概览 -->
+        <div class="backup-tool-status">
+          <div class="backup-tool-item">
+            <span class="backup-tool-name">默认保留</span>
+            <span class="backup-tool-value" id="backupRetentionLabel">—</span>
+          </div>
+          <div class="backup-tool-item">
+            <span class="backup-tool-name">存储目录</span>
+            <span class="backup-tool-value" style="font-size:11px;">按数据源独立配置</span>
+          </div>
+        </div>
+
+        <!-- 全局 OSS 配置（所有数据源共享） -->
+        <div class="card" style="margin-bottom:16px;">
+          <div class="backup-section-header">
+            ☁️ 全局 OSS 配置
+            <span class="section-badge" style="background:var(--info);">共享</span>
+            <span style="flex:1;"></span>
+            <button class="btn btn-primary btn-sm" id="globalOSSSaveBtn" onclick="saveGlobalOSSConfig()" style="transition:background 0.3s;">保存 OSS 配置</button>
+            <span id="globalOSSDirtyBadge" style="display:none;margin-left:4px;padding:1px 6px;border-radius:10px;background:#ff9800;color:#fff;font-size:10px;font-weight:bold;">⚡ 未保存</span>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;">
+            <input type="text" id="globalOSSEndpoint" class="form-input" placeholder="Endpoint（如 https://cos.ap-guangzhou.myqcloud.com）" style="flex:1;min-width:200px;font-family:monospace;font-size:12px;" oninput="markGlobalOSSDirty()">
+            <input type="text" id="globalOSSBucket" class="form-input" placeholder="Bucket" style="flex:1;min-width:150px;font-family:monospace;font-size:12px;" oninput="markGlobalOSSDirty()">
+            <input type="text" id="globalOSSRegion" class="form-input" placeholder="Region（如 ap-guangzhou）" style="flex:0 1 150px;min-width:120px;font-family:monospace;font-size:12px;" oninput="markGlobalOSSDirty()">
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:6px;">
+            <input type="text" id="globalOSSAK" class="form-input" placeholder="AccessKey" style="flex:1;min-width:180px;font-family:monospace;font-size:12px;" oninput="markGlobalOSSDirty()">
+            <input type="password" id="globalOSSSK" class="form-input" placeholder="SecretKey" style="flex:1;min-width:180px;font-family:monospace;font-size:12px;" oninput="markGlobalOSSDirty()">
+            <span id="globalOSSMsg" style="font-size:12px;white-space:nowrap;line-height:34px;"></span>
+          </div>
+        </div>
+
         <!-- 自动备份配置 -->
         <div class="card" style="margin-bottom:16px;">
           <div class="backup-section-header">
@@ -441,27 +474,6 @@
             </div>
           </div>
 
-          <!-- 工具状态 -->
-          <div class="backup-tool-status">
-            <div class="backup-tool-item">
-              <span class="backup-tool-dot na" id="backupMysqldumpDot"></span>
-              <span class="backup-tool-name">mysqldump</span>
-              <span class="backup-tool-value" id="backupMysqldumpStatus">检查中…</span>
-            </div>
-            <div class="backup-tool-item">
-              <span class="backup-tool-dot na" id="backupXtraDot"></span>
-              <span class="backup-tool-name">xtrabackup</span>
-              <span class="backup-tool-value" id="backupXtraStatus">检查中…</span>
-            </div>
-            <div class="backup-tool-item">
-              <span class="backup-tool-name">默认保留</span>
-              <span class="backup-tool-value" id="backupRetentionLabel">—</span>
-            </div>
-            <div class="backup-tool-item">
-              <span class="backup-tool-name">存储目录</span>
-              <span class="backup-tool-value" style="font-size:11px;">按数据源独立配置</span>
-            </div>
-          </div>
         </div>
 
         <!-- 备份记录 -->
@@ -559,6 +571,41 @@
         <label class="form-label">密码 *</label>
         <input type="password" class="form-input" id="dsPassword" placeholder="输入密码" required>
       </div>
+      <!-- SSH 远程执行配置（可选，用于在源机器上执行备份） -->
+      <div class="form-group" style="margin-bottom:4px;">
+        <button type="button" class="btn btn-outline btn-sm" id="btnToggleSSH" style="width:100%;text-align:left;">🖥️ SSH 远程备份配置（可选）▸</button>
+      </div>
+      <div class="ssh-config-section" id="sshConfigSection" style="display:none;">
+        <div class="form-row">
+          <div class="form-group">
+            <label class="form-label">SSH 主机</label>
+            <input type="text" class="form-input" id="dsSSHHost" placeholder="如 192.168.1.100">
+          </div>
+          <div class="form-group" style="max-width:100px;">
+            <label class="form-label">端口</label>
+            <input type="number" class="form-input" id="dsSSHPort" value="22" placeholder="22">
+          </div>
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label class="form-label">SSH 用户</label>
+            <input type="text" class="form-input" id="dsSSHUser" placeholder="root">
+          </div>
+          <div class="form-group">
+            <label class="form-label">SSH 密码</label>
+            <input type="password" class="form-input" id="dsSSHPassword" placeholder="留空使用私钥">
+          </div>
+        </div>
+        <div class="form-group">
+          <label class="form-label">SSH 私钥路径</label>
+          <input type="text" class="form-input" id="dsSSHKeyPath" placeholder="如 ~/.ssh/id_rsa（与密码二选一）">
+        </div>
+        <div class="form-group" style="margin-bottom:12px;">
+          <button type="button" class="btn btn-outline btn-sm" id="btnTestSSH">🔗 测试 SSH 连接</button>
+          <span class="test-result" id="testSSHResult"></span>
+        </div>
+      </div>
+      <!-- /SSH 配置 -->
       <div class="form-group">
         <button type="button" class="btn btn-outline btn-sm" id="btnTestConn">🔗 测试连接</button>
         <span class="test-result" id="testConnResult"></span>

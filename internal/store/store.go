@@ -16,6 +16,16 @@ import (
 // DB 全局数据库连接池
 var DB *sql.DB
 
+// ===================== 健康检查 =====================
+
+// Ping 检测元数据库连通性
+func Ping() error {
+	if DB == nil {
+		return fmt.Errorf("数据库未初始化")
+	}
+	return DB.Ping()
+}
+
 // ===================== 初始化 =====================
 
 // Init 初始化数据库连接并执行建表迁移
@@ -124,7 +134,24 @@ func migrate() error {
 	// 补充 backup_method 列（向前兼容旧表结构）
 	_, _ = DB.Exec(`ALTER TABLE backup_records ADD COLUMN backup_method VARCHAR(32) NOT NULL DEFAULT 'xtrabackup' AFTER status`)
 
+	// SSH 字段迁移（增量），忽略「列已存在」错误
+	migrateSSHColumns()
+
 	return nil
+}
+
+// migrateSSHColumns 为 datasources 表添加 SSH 相关列（向前兼容旧表）
+func migrateSSHColumns() {
+	sshCols := []string{
+		`ALTER TABLE datasources ADD COLUMN ssh_host VARCHAR(255) NOT NULL DEFAULT ''`,
+		`ALTER TABLE datasources ADD COLUMN ssh_port INT NOT NULL DEFAULT 22`,
+		`ALTER TABLE datasources ADD COLUMN ssh_user VARCHAR(128) NOT NULL DEFAULT ''`,
+		`ALTER TABLE datasources ADD COLUMN ssh_password VARCHAR(255) NOT NULL DEFAULT ''`,
+		`ALTER TABLE datasources ADD COLUMN ssh_key_path VARCHAR(512) NOT NULL DEFAULT ''`,
+	}
+	for _, ddl := range sshCols {
+		_, _ = DB.Exec(ddl)
+	}
 }
 
 // Close 关闭数据库连接
@@ -241,10 +268,20 @@ func CreateDatasource(ds *model.Datasource) error {
 		return fmt.Errorf("密码加密失败: %w", err)
 	}
 
+	// 加密 SSH 密码（如有）
+	encryptedSSHPw := ""
+	if ds.SSHPassword != "" {
+		encryptedSSHPw, err = crypto.Encrypt(ds.SSHPassword, config.Cfg.EncryptionKey)
+		if err != nil {
+			return fmt.Errorf("SSH密码加密失败: %w", err)
+		}
+	}
+
 	result, err := DB.Exec(
-		`INSERT INTO datasources (name, type, host, port, database_name, username, password, created_by)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO datasources (name, type, host, port, database_name, username, password, created_by, ssh_host, ssh_port, ssh_user, ssh_password, ssh_key_path)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		ds.Name, ds.Type, ds.Host, ds.Port, ds.Database, ds.Username, encryptedPw, ds.CreatedBy,
+		ds.SSHHost, ds.SSHPort, ds.SSHUser, encryptedSSHPw, ds.SSHKeyPath,
 	)
 	if err != nil {
 		return err
@@ -258,9 +295,11 @@ func CreateDatasource(ds *model.Datasource) error {
 func GetDatasourceByID(id int) (*model.Datasource, error) {
 	ds := &model.Datasource{}
 	err := DB.QueryRow(
-		`SELECT id, name, type, host, port, database_name, username, password, created_by, created_at
+		`SELECT id, name, type, host, port, database_name, username, password, created_by, created_at,
+		        ssh_host, ssh_port, ssh_user, ssh_password, ssh_key_path
 		 FROM datasources WHERE id = ?`, id,
-	).Scan(&ds.ID, &ds.Name, &ds.Type, &ds.Host, &ds.Port, &ds.Database, &ds.Username, &ds.Password, &ds.CreatedBy, &ds.CreatedAt)
+	).Scan(&ds.ID, &ds.Name, &ds.Type, &ds.Host, &ds.Port, &ds.Database, &ds.Username, &ds.Password, &ds.CreatedBy, &ds.CreatedAt,
+		&ds.SSHHost, &ds.SSHPort, &ds.SSHUser, &ds.SSHPassword, &ds.SSHKeyPath)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -271,13 +310,20 @@ func GetDatasourceByID(id int) (*model.Datasource, error) {
 	if decrypted, decErr := crypto.Decrypt(ds.Password, config.Cfg.EncryptionKey); decErr == nil {
 		ds.Password = decrypted
 	}
+	// 解密 SSH 密码
+	if ds.SSHPassword != "" {
+		if decrypted, decErr := crypto.Decrypt(ds.SSHPassword, config.Cfg.EncryptionKey); decErr == nil {
+			ds.SSHPassword = decrypted
+		}
+	}
 	return ds, nil
 }
 
 // ListDatasources 列出所有数据源
 func ListDatasources() ([]*model.Datasource, error) {
 	rows, err := DB.Query(
-		`SELECT id, name, type, host, port, database_name, username, password, created_by, created_at
+		`SELECT id, name, type, host, port, database_name, username, password, created_by, created_at,
+		        ssh_host, ssh_port, ssh_user, ssh_password, ssh_key_path
 		 FROM datasources ORDER BY id`)
 	if err != nil {
 		return nil, err
@@ -287,12 +333,19 @@ func ListDatasources() ([]*model.Datasource, error) {
 	var list []*model.Datasource
 	for rows.Next() {
 		ds := &model.Datasource{}
-		if err := rows.Scan(&ds.ID, &ds.Name, &ds.Type, &ds.Host, &ds.Port, &ds.Database, &ds.Username, &ds.Password, &ds.CreatedBy, &ds.CreatedAt); err != nil {
+		if err := rows.Scan(&ds.ID, &ds.Name, &ds.Type, &ds.Host, &ds.Port, &ds.Database, &ds.Username, &ds.Password, &ds.CreatedBy, &ds.CreatedAt,
+			&ds.SSHHost, &ds.SSHPort, &ds.SSHUser, &ds.SSHPassword, &ds.SSHKeyPath); err != nil {
 			return nil, err
 		}
 		// 解密密码
 		if decrypted, decErr := crypto.Decrypt(ds.Password, config.Cfg.EncryptionKey); decErr == nil {
 			ds.Password = decrypted
+		}
+		// 解密 SSH 密码
+		if ds.SSHPassword != "" {
+			if decrypted, decErr := crypto.Decrypt(ds.SSHPassword, config.Cfg.EncryptionKey); decErr == nil {
+				ds.SSHPassword = decrypted
+			}
 		}
 		list = append(list, ds)
 	}
@@ -316,8 +369,10 @@ func DeleteDatasource(id int) error {
 // 如果 Password 为空字符串，则不更新密码字段（留给调用方决定是否更新）
 func UpdateDatasource(ds *model.Datasource) error {
 	result, err := DB.Exec(
-		`UPDATE datasources SET name=?, type=?, host=?, port=?, database_name=?, username=? WHERE id=?`,
-		ds.Name, ds.Type, ds.Host, ds.Port, ds.Database, ds.Username, ds.ID,
+		`UPDATE datasources SET name=?, type=?, host=?, port=?, database_name=?, username=?,
+		 ssh_host=?, ssh_port=?, ssh_user=?, ssh_key_path=? WHERE id=?`,
+		ds.Name, ds.Type, ds.Host, ds.Port, ds.Database, ds.Username,
+		ds.SSHHost, ds.SSHPort, ds.SSHUser, ds.SSHKeyPath, ds.ID,
 	)
 	if err != nil {
 		return err
@@ -329,6 +384,13 @@ func UpdateDatasource(ds *model.Datasource) error {
 	// 如果密码非空，单独更新密码字段（调用方已加密）
 	if ds.Password != "" {
 		_, err = DB.Exec(`UPDATE datasources SET password=? WHERE id=?`, ds.Password, ds.ID)
+		if err != nil {
+			return err
+		}
+	}
+	// 如果 SSH 密码非空，单独更新（调用方已加密）
+	if ds.SSHPassword != "" {
+		_, err = DB.Exec(`UPDATE datasources SET ssh_password=? WHERE id=?`, ds.SSHPassword, ds.ID)
 		if err != nil {
 			return err
 		}

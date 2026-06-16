@@ -236,6 +236,8 @@ function initDatasource() {
   });
 
   $('#btnTestConn').addEventListener('click', testConnection);
+  $('#btnToggleSSH').addEventListener('click', toggleSSHSection);
+  $('#btnTestSSH').addEventListener('click', testSSHConnection);
 
   // 切换数据库类型时自动更新默认端口
   $('#dsType').addEventListener('change', () => {
@@ -306,6 +308,15 @@ function openDsModal() {
   $('#dsPassword').value = '';
   $('#dsPassword').placeholder = '输入密码';
   $('#dsPassword').required = true;
+  // 重置 SSH 字段
+  $('#dsSSHHost').value = '';
+  $('#dsSSHPort').value = '22';
+  $('#dsSSHUser').value = '';
+  $('#dsSSHPassword').value = '';
+  $('#dsSSHKeyPath').value = '';
+  $('#sshConfigSection').style.display = 'none';
+  $('#btnToggleSSH').innerHTML = '🖥️ SSH 远程备份配置（可选）▸';
+  hide($('#testSSHResult'));
   hide($('#dsModalMsg'));
   hide($('#testConnResult'));
   $('#dsModal').classList.add('show');
@@ -464,6 +475,11 @@ async function saveDatasource() {
     database: $('#dsDatabase').value.trim(),
     username: $('#dsUsername').value.trim(),
     password: $('#dsPassword').value,
+    ssh_host: $('#dsSSHHost').value.trim(),
+    ssh_port: parseInt($('#dsSSHPort').value) || 22,
+    ssh_user: $('#dsSSHUser').value.trim(),
+    ssh_password: $('#dsSSHPassword').value,
+    ssh_key_path: $('#dsSSHKeyPath').value.trim(),
   };
 
   if (!dsData.name || !dsData.host || !dsData.username) {
@@ -510,8 +526,24 @@ function editDatasource(id) {
   $('#dsPassword').value = '';  // 密码字段清空，用户选择性输入
   $('#dsPassword').placeholder = '留空则不修改密码';
   $('#dsPassword').required = false;
+  // SSH 字段
+  $('#dsSSHHost').value = ds.ssh_host || '';
+  $('#dsSSHPort').value = ds.ssh_port || 22;
+  $('#dsSSHUser').value = ds.ssh_user || '';
+  $('#dsSSHPassword').value = '';
+  $('#dsSSHPassword').placeholder = '留空则不修改';
+  $('#dsSSHKeyPath').value = ds.ssh_key_path || '';
+  // 如果已配置过 SSH，自动展开
+  if (ds.ssh_host || ds.ssh_user) {
+    $('#sshConfigSection').style.display = 'block';
+    $('#btnToggleSSH').innerHTML = '🖥️ SSH 远程备份配置（可选）▾';
+  } else {
+    $('#sshConfigSection').style.display = 'none';
+    $('#btnToggleSSH').innerHTML = '🖥️ SSH 远程备份配置（可选）▸';
+  }
   hide($('#dsModalMsg'));
   hide($('#testConnResult'));
+  hide($('#testSSHResult'));
   $('#dsModal').classList.add('show');
   $('#dsName').focus();
 }
@@ -520,6 +552,64 @@ function showDsModalMsg(msg, type) {
   const el = $('#dsModalMsg');
   el.textContent = msg;
   el.className = 'status-msg ' + type + ' show';
+}
+
+// SSH 配置区域折叠/展开
+function toggleSSHSection() {
+  const section = $('#sshConfigSection');
+  const btn = $('#btnToggleSSH');
+  if (section.style.display === 'none') {
+    section.style.display = 'block';
+    btn.innerHTML = '🖥️ SSH 远程备份配置（可选）▾';
+  } else {
+    section.style.display = 'none';
+    btn.innerHTML = '🖥️ SSH 远程备份配置（可选）▸';
+  }
+}
+
+// 测试 SSH 连接
+async function testSSHConnection() {
+  const el = $('#testSSHResult');
+  const btn = $('#btnTestSSH');
+  if (!el || !btn) return;
+
+  const sshHost = $('#dsSSHHost').value.trim();
+  if (!sshHost) {
+    show(el);
+    el.textContent = '❌ 请先填写 SSH 主机';
+    el.className = 'test-result show fail';
+    return;
+  }
+
+  show(el);
+  el.textContent = '⏳ 测试 SSH 连接…';
+  el.className = 'test-result show';
+  el.style.color = 'var(--text-dim)';
+  btn.disabled = true;
+
+  try {
+    const res = await API.post('/ssh/test', {
+      ssh_host: sshHost,
+      ssh_port: parseInt($('#dsSSHPort').value) || 22,
+      ssh_user: $('#dsSSHUser').value.trim(),
+      ssh_password: $('#dsSSHPassword').value,
+      ssh_key_path: $('#dsSSHKeyPath').value.trim(),
+    });
+    el.style.color = '';
+    if (res.code === 0) {
+      el.textContent = '✅ ' + (res.message || 'SSH 连接成功');
+      el.className = 'test-result show ok';
+    } else {
+      el.textContent = '❌ ' + (res.message || 'SSH 连接失败');
+      el.className = 'test-result show fail';
+    }
+  } catch (err) {
+    el.style.color = '';
+    el.textContent = '❌ 网络错误: ' + err.message;
+    el.className = 'test-result show fail';
+  } finally {
+    btn.disabled = false;
+  }
 }
 
 // ============ SQL 执行 ============
@@ -1739,29 +1829,19 @@ async function loadBackupConfig() {
 
     $('#backupRetentionLabel').textContent = (cfg.retention_days || 30) + ' 天';
 
-    // 各备份方法状态
-    var methods = cfg.available_methods || {};
-
-    var ms = methods.mysqldump || {};
-    $('#backupMysqldumpStatus').textContent = ms.ready ? '可用' : '不可用';
-    $('#backupMysqldumpDot').className = 'backup-tool-dot ' + (ms.ready ? 'ok' : 'err');
-    $('#backupMysqldumpStatus').title = ms.info || '';
-
-    var xt = methods.xtrabackup || {};
-    $('#backupXtraStatus').textContent = xt.ready ? '可用' : '不可用';
-    $('#backupXtraDot').className = 'backup-tool-dot ' + (xt.ready ? 'ok' : 'err');
-    $('#backupXtraStatus').title = xt.info || '';
-
-    // 如果默认选择的方法不可用，自动切换
-    var selectedRadio = document.querySelector('input[name="backupMethod"]:checked');
-    if (selectedRadio && selectedRadio.value === 'xtrabackup' && !xt.ready) {
-      document.querySelector('input[name="backupMethod"][value="mysqldump"]').checked = true;
-    }
+    // 填充全局 OSS 配置
+    var oss = cfg.global_oss || {};
+    $('#globalOSSEndpoint').value = oss.endpoint || '';
+    $('#globalOSSBucket').value = oss.bucket || '';
+    $('#globalOSSRegion').value = oss.region || '';
+    $('#globalOSSAK').value = oss.access_key || '';
+    $('#globalOSSSK').value = oss.secret_key || '';
 
     // 自动备份配置（多数据源列表）
     var abList = cfg.auto_backup || [];
+    var dsToolStatus = cfg.ds_tool_status || {};
     if (!Array.isArray(abList)) abList = abList.datasource_id ? [abList] : [];
-    renderAutoBackupList(abList, cfg.next_runs || []);
+    renderAutoBackupList(abList, cfg.next_runs || [], dsToolStatus);
   } catch (e) { /* ignore */ }
 }
 
@@ -1777,11 +1857,31 @@ function getDsName(dsId) {
 }
 
 // 根据存储配置生成摘要文字
+// 构建单行工具状态圆点 HTML
+function buildToolStatusDots(dsId, ts) {
+  var isRemote = ts.is_remote || false;
+  var html = '';
+  ['mysqldump', 'xtrabackup'].forEach(function(tool) {
+    var t = ts[tool] || {};
+    var ready = t.ready;
+    var info = t.info || '';
+    var label = ready ? '可用' : '不可用';
+    if (isRemote) label = ready ? '远程可用' : '远程不可用';
+    var cls = ready ? 'ok' : 'err';
+    html += '<span class="ab-tool-dot" title="' + escHtml(info) + '" style="display:inline-flex;align-items:center;gap:3px;font-size:11px;">' +
+      '<span class="backup-tool-dot ' + cls + '" style="width:6px;height:6px;"></span>' +
+      '<span style="color:var(--text-dim);font-family:monospace;">' + escHtml(tool) + '</span>' +
+      '<span style="color:' + (ready ? 'var(--success)' : 'var(--danger)') + ';">' + label + '</span>' +
+      '</span>';
+  });
+  return html;
+}
+
 function getStorageSummaryText(item) {
   if (item.storage_type === 'oss') {
-    var bucket = item.oss_bucket || '';
+    var bucket = $('#globalOSSBucket').value || '（全局OSS未配置）';
     var prefix = item.oss_path_prefix || 'backups/';
-    return '☁️ OSS: ' + (bucket ? 's3://' + escHtml(bucket) + '/' + escHtml(prefix) : '未配置');
+    return '☁️ OSS: ' + escHtml('s3://' + bucket + '/' + prefix);
   }
   var localDir = item.local_dir || '';
   return '📁 本地: ' + escHtml(localDir || '使用全局默认目录');
@@ -1793,9 +1893,9 @@ function updateStorageSummary(dsId) {
   if (!el) return;
   var storageType = getAbValue('ab-storage', dsId) || 'local';
   if (storageType === 'oss') {
-    var bucket = getAbValue('ab-oss-bucket', dsId) || '';
+    var bucket = $('#globalOSSBucket').value || '（全局OSS未配置）';
     var prefix = getAbValue('ab-oss-prefix', dsId) || 'backups/';
-    el.innerHTML = '☁️ OSS: ' + escHtml(bucket ? 's3://' + bucket + '/' + prefix : '未配置');
+    el.innerHTML = '☁️ OSS: ' + escHtml('s3://' + bucket + '/' + prefix);
   } else {
     var localDir = getAbValue('ab-local-dir', dsId) || '';
     el.innerHTML = '📁 本地: ' + escHtml(localDir || '使用全局默认目录');
@@ -1838,7 +1938,8 @@ async function loadBackupStats() {
 }
 
 // 渲染自动备份列表
-function renderAutoBackupList(abList, nextRuns) {
+function renderAutoBackupList(abList, nextRuns, dsToolStatus) {
+  dsToolStatus = dsToolStatus || {};
   var container = $('#autoBackupList');
   if (!abList || abList.length === 0) {
     container.innerHTML = '<div style="color:var(--text-dim);font-size:13px;padding:8px 0;">暂无自动备份配置，点击"+ 添加"为数据源设置定时备份</div>';
@@ -1852,13 +1953,19 @@ function renderAutoBackupList(abList, nextRuns) {
     var nr = nextRuns.find(function(n) { return n.datasource_id === item.datasource_id; });
     if (nr) nextInfo = '下次执行: ' + nr.next_run;
 
+    // 该数据源的工具状态
+    var ts = dsToolStatus[item.datasource_id] || {};
+    var toolDots = buildToolStatusDots(item.datasource_id, ts);
+
     html += '<div class="auto-backup-row" data-ds-id="' + item.datasource_id + '" style="margin-bottom:8px;border:1px solid var(--border);border-radius:6px;padding:8px;">';
-    // 行头部：开关 + 名称 + 下次执行
+    // 行头部：开关 + 名称 + 工具状态圆点 + 下次执行
     html += '<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">';
     html += '<label style="display:flex;align-items:center;gap:6px;cursor:pointer;">';
-    html += '<input type="checkbox" onchange="toggleAutoBackupRow(' + item.datasource_id + ')"' + (item.enabled ? ' checked' : '') + '>';
+    html += '<input type="checkbox" onchange="toggleAutoBackupRow(' + item.datasource_id + ');markRowDirty(' + item.datasource_id + ')"' + (item.enabled ? ' checked' : '') + '>';
     html += '<strong>' + escHtml(dsName) + '</strong>';
+    html += '<span class="ab-dirty-badge" data-ds-id="' + item.datasource_id + '" style="display:none;margin-left:4px;padding:1px 6px;border-radius:10px;background:#ff9800;color:#fff;font-size:10px;font-weight:bold;">⚡ 未保存</span>';
     html += '</label>';
+    html += '<span style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">' + toolDots + '</span>';
     html += '<span style="font-size:12px;color:var(--primary);">' + escHtml(nextInfo) + '</span>';
     html += '</div>';
 
@@ -1901,7 +2008,7 @@ function renderAutoBackupList(abList, nextRuns) {
     html += '</div>';
     // 按钮
     html += '<div style="display:flex;align-items:center;gap:4px;">';
-    html += '<button class="btn btn-primary btn-sm" onclick="saveAutoBackupRow(' + item.datasource_id + ')" style="font-size:12px;padding:4px 10px;">保存</button>';
+    html += '<button class="btn btn-primary btn-sm ab-save-btn" data-ds-id="' + item.datasource_id + '" onclick="saveAutoBackupRow(' + item.datasource_id + ')" style="font-size:12px;padding:4px 10px;transition:background 0.3s;">保存</button>';
     html += '<button class="btn btn-sm" onclick="deleteAutoBackupRow(' + item.datasource_id + ')" style="font-size:12px;padding:4px 8px;background:var(--danger);color:#fff;">删除</button>';
     html += '</div>';
     html += '</div>';
@@ -1915,17 +2022,11 @@ function renderAutoBackupList(abList, nextRuns) {
     html += '<div class="ab-storage-local" data-ds-id="' + item.datasource_id + '" style="display:none;">';
     html += '<input type="text" class="form-input ab-local-dir" data-ds-id="' + item.datasource_id + '" placeholder="本地备份目录路径" style="font-family:monospace;font-size:12px;">';
     html += '</div>';
-    // OSS 配置
+    // OSS 路径前缀（凭证使用全局 OSS 配置）
     html += '<div class="ab-storage-oss" data-ds-id="' + item.datasource_id + '" style="display:none;">';
     html += '<div style="display:flex;flex-wrap:wrap;gap:6px;">';
-    html += '<input type="text" class="form-input ab-oss-endpoint" data-ds-id="' + item.datasource_id + '" placeholder="Endpoint" style="flex:1;min-width:160px;font-family:monospace;font-size:12px;">';
-    html += '<input type="text" class="form-input ab-oss-bucket" data-ds-id="' + item.datasource_id + '" placeholder="Bucket" style="flex:1;min-width:140px;font-family:monospace;font-size:12px;">';
-    html += '<input type="text" class="form-input ab-oss-region" data-ds-id="' + item.datasource_id + '" placeholder="Region" style="flex:0 1 120px;min-width:100px;font-family:monospace;font-size:12px;">';
-    html += '</div>';
-    html += '<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:4px;">';
-    html += '<input type="text" class="form-input ab-oss-ak" data-ds-id="' + item.datasource_id + '" placeholder="AccessKey" style="flex:1;min-width:160px;font-family:monospace;font-size:12px;">';
-    html += '<input type="password" class="form-input ab-oss-sk" data-ds-id="' + item.datasource_id + '" placeholder="SecretKey" style="flex:1;min-width:160px;font-family:monospace;font-size:12px;">';
-    html += '<input type="text" class="form-input ab-oss-prefix" data-ds-id="' + item.datasource_id + '" placeholder="路径前缀" style="flex:1;min-width:140px;font-family:monospace;font-size:12px;">';
+    html += '<input type="text" class="form-input ab-oss-prefix" data-ds-id="' + item.datasource_id + '" placeholder="路径前缀（如 backups/）" style="flex:1;min-width:200px;font-family:monospace;font-size:12px;">';
+    html += '<span style="font-size:11px;color:var(--text-dim);line-height:30px;">凭证使用全局 OSS 配置</span>';
     html += '</div>';
     html += '</div>';
     html += '</div>';
@@ -1942,14 +2043,11 @@ function renderAutoBackupList(abList, nextRuns) {
     setAbSelect('ab-storage', item.datasource_id, item.storage_type || 'local');
     // 填充存储配置
     setAbInput('ab-local-dir', item.datasource_id, item.local_dir || '');
-    setAbInput('ab-oss-endpoint', item.datasource_id, item.oss_endpoint || '');
-    setAbInput('ab-oss-bucket', item.datasource_id, item.oss_bucket || '');
-    setAbInput('ab-oss-region', item.datasource_id, item.oss_region || '');
-    setAbInput('ab-oss-ak', item.datasource_id, item.oss_access_key || '');
-    setAbInput('ab-oss-sk', item.datasource_id, item.oss_secret_key || '');
     setAbInput('ab-oss-prefix', item.datasource_id, item.oss_path_prefix || 'backups/');
     // 根据 storage_type 显示对应配置面板
     onStorageTypeChange(item.datasource_id);
+    // 绑定变更监听（用于脏状态追踪）
+    setupRowChangeListeners(item.datasource_id);
   });
 }
 
@@ -2113,9 +2211,12 @@ function buildSingleRowHTML(item) {
   return '<div class="auto-backup-row" data-ds-id="' + item.datasource_id + '" style="margin-bottom:8px;border:1px solid var(--border);border-radius:6px;padding:8px;">' +
     '<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">' +
     '<label style="display:flex;align-items:center;gap:6px;cursor:pointer;">' +
-    '<input type="checkbox" onchange="toggleAutoBackupRow(' + item.datasource_id + ')"' + (item.enabled ? ' checked' : '') + '>' +
+    '<input type="checkbox" onchange="toggleAutoBackupRow(' + item.datasource_id + ');markRowDirty(' + item.datasource_id + ')"' + (item.enabled ? ' checked' : '') + '>' +
     '<strong>' + escHtml(item.datasource_name || getDsName(item.datasource_id)) + '</strong>' +
-    '</label><span style="font-size:12px;color:var(--primary);"></span></div>' +
+    '<span class="ab-dirty-badge" data-ds-id="' + item.datasource_id + '" style="display:none;margin-left:4px;padding:1px 6px;border-radius:10px;background:#ff9800;color:#fff;font-size:10px;font-weight:bold;">⚡ 未保存</span>' +
+    '</label>' +
+    '<span class="ab-tool-dots" data-ds-id="' + item.datasource_id + '" style="display:flex;align-items:center;gap:10px;font-size:11px;color:var(--text-dim);">检查中…</span>' +
+    '<span style="font-size:12px;color:var(--primary);"></span></div>' +
     '<div class="ab-settings" data-ds-id="' + item.datasource_id + '" style="margin-top:8px;' + (item.enabled ? '' : 'display:none;') + '">' +
     '<div class="form-row" style="align-items:flex-end;flex-wrap:wrap;gap:6px;">' +
     '<div class="form-group"><label class="form-label" style="font-size:11px;">频率</label>' +
@@ -2137,7 +2238,7 @@ function buildSingleRowHTML(item) {
     '<div class="form-group"><label class="form-label" style="font-size:11px;">保留</label>' +
     '<input type="number" class="form-input ab-retention" data-ds-id="' + item.datasource_id + '" value="30" min="1" max="365" style="width:65px;font-size:12px;"></div>' +
     '<div style="display:flex;align-items:center;gap:4px;">' +
-    '<button class="btn btn-primary btn-sm" onclick="saveAutoBackupRow(' + item.datasource_id + ')" style="font-size:12px;padding:4px 10px;">保存</button>' +
+    '<button class="btn btn-primary btn-sm ab-save-btn" data-ds-id="' + item.datasource_id + '" onclick="saveAutoBackupRow(' + item.datasource_id + ')" style="font-size:12px;padding:4px 10px;transition:background 0.3s;">保存</button>' +
     '<button class="btn btn-sm" onclick="deleteAutoBackupRow(' + item.datasource_id + ')" style="font-size:12px;padding:4px 8px;background:var(--danger);color:#fff;">删除</button></div></div>' +
     '<div class="ab-cron-preview" data-ds-id="' + item.datasource_id + '" style="margin-top:4px;font-size:11px;font-family:monospace;color:var(--text-dim);">Cron: ' + escHtml(item.cron_expression || '') + '</div>' +
     // 存储目录摘要（不展开也能看到）
@@ -2149,15 +2250,54 @@ function buildSingleRowHTML(item) {
     '</div>' +
     '<div class="ab-storage-oss" data-ds-id="' + item.datasource_id + '" style="display:none;">' +
     '<div style="display:flex;flex-wrap:wrap;gap:6px;">' +
-    '<input type="text" class="form-input ab-oss-endpoint" data-ds-id="' + item.datasource_id + '" placeholder="Endpoint" style="flex:1;min-width:160px;font-family:monospace;font-size:12px;">' +
-    '<input type="text" class="form-input ab-oss-bucket" data-ds-id="' + item.datasource_id + '" placeholder="Bucket" style="flex:1;min-width:140px;font-family:monospace;font-size:12px;">' +
-    '<input type="text" class="form-input ab-oss-region" data-ds-id="' + item.datasource_id + '" placeholder="Region" style="flex:0 1 120px;min-width:100px;font-family:monospace;font-size:12px;">' +
-    '</div>' +
-    '<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:4px;">' +
-    '<input type="text" class="form-input ab-oss-ak" data-ds-id="' + item.datasource_id + '" placeholder="AccessKey" style="flex:1;min-width:160px;font-family:monospace;font-size:12px;">' +
-    '<input type="password" class="form-input ab-oss-sk" data-ds-id="' + item.datasource_id + '" placeholder="SecretKey" style="flex:1;min-width:160px;font-family:monospace;font-size:12px;">' +
-    '<input type="text" class="form-input ab-oss-prefix" data-ds-id="' + item.datasource_id + '" placeholder="路径前缀" style="flex:1;min-width:140px;font-family:monospace;font-size:12px;">' +
+    '<input type="text" class="form-input ab-oss-prefix" data-ds-id="' + item.datasource_id + '" placeholder="路径前缀（如 backups/）" style="flex:1;min-width:200px;font-family:monospace;font-size:12px;">' +
+    '<span style="font-size:11px;color:var(--text-dim);line-height:30px;">凭证使用全局 OSS 配置</span>' +
     '</div></div></div></div></div>';
+}
+
+// ====== 脏状态追踪 ======
+
+// 标记某行为"已修改未保存"
+function markRowDirty(dsId) {
+  // 显示未保存标记
+  var badge = document.querySelector('.ab-dirty-badge[data-ds-id="' + dsId + '"]');
+  if (badge) badge.style.display = '';
+
+  // 保存按钮变橙色
+  var btn = document.querySelector('.ab-save-btn[data-ds-id="' + dsId + '"]');
+  if (btn) {
+    btn.style.background = '#ff9800';
+    btn.style.borderColor = '#ff9800';
+    btn.textContent = '💾 保存*';
+  }
+}
+
+// 清除脏状态
+function clearRowDirty(dsId) {
+  var badge = document.querySelector('.ab-dirty-badge[data-ds-id="' + dsId + '"]');
+  if (badge) badge.style.display = 'none';
+
+  var btn = document.querySelector('.ab-save-btn[data-ds-id="' + dsId + '"]');
+  if (btn) {
+    btn.style.background = '';
+    btn.style.borderColor = '';
+    btn.textContent = '保存';
+  }
+}
+
+// 为指定行的所有表单元素绑定变更监听
+function setupRowChangeListeners(dsId) {
+  var row = document.querySelector('.auto-backup-row[data-ds-id="' + dsId + '"]');
+  if (!row) return;
+  // 监听该行所有 input / select / textarea（排除开关 checkbox，它已有 onchange）
+  var inputs = row.querySelectorAll('.ab-settings input, .ab-settings select, .ab-storage-config input, .ab-storage-config select');
+  inputs.forEach(function(el) {
+    // 避免重复绑定：用 dataset 标记
+    if (el.dataset.abDirtyBound) return;
+    el.dataset.abDirtyBound = '1';
+    el.addEventListener('change', function() { markRowDirty(dsId); });
+    el.addEventListener('input', function() { markRowDirty(dsId); });
+  });
 }
 
 // 保存单行配置
@@ -2171,13 +2311,8 @@ async function saveAutoBackupRow(dsId) {
     method: getAbValue('ab-method', dsId),
     retention_days: parseInt(getAbValue('ab-retention', dsId)) || 30,
     storage_type: getAbValue('ab-storage', dsId) || 'local',
-    // 存储配置
+    // 存储配置（OSS 凭证使用全局配置）
     local_dir: getAbValue('ab-local-dir', dsId) || '',
-    oss_endpoint: getAbValue('ab-oss-endpoint', dsId) || '',
-    oss_bucket: getAbValue('ab-oss-bucket', dsId) || '',
-    oss_region: getAbValue('ab-oss-region', dsId) || '',
-    oss_access_key: getAbValue('ab-oss-ak', dsId) || '',
-    oss_secret_key: getAbValue('ab-oss-sk', dsId) || '',
     oss_path_prefix: getAbValue('ab-oss-prefix', dsId) || 'backups/'
   };
 
@@ -2195,8 +2330,11 @@ async function saveAutoBackupRow(dsId) {
   try {
     const res = await API.put('/backup/auto-config', cfg);
     if (res.code === 0) {
+      clearRowDirty(dsId);
       showAbMsg('✅ ' + res.message, 'success');
       await loadBackupConfig(); // 刷新获取服务端的 next_run
+      // 刷新后重新绑定监听（因为 HTML 被重建了）
+      setupRowChangeListeners(dsId);
       // 刷新后重新展开存储配置面板，让用户能看到刚保存的路径
       onStorageTypeChange(dsId);
     } else {
@@ -2205,6 +2343,62 @@ async function saveAutoBackupRow(dsId) {
   } catch (err) {
     showAbMsg('网络错误: ' + err.message, 'error');
   }
+}
+
+// 标记全局 OSS 配置已修改
+function markGlobalOSSDirty() {
+  var badge = $('#globalOSSDirtyBadge');
+  if (badge) badge.style.display = '';
+  var btn = $('#globalOSSSaveBtn');
+  if (btn) {
+    btn.style.background = '#ff9800';
+    btn.style.borderColor = '#ff9800';
+    btn.textContent = '💾 保存 OSS*';
+  }
+}
+
+// 清除全局 OSS 脏状态
+function clearGlobalOSSDirty() {
+  var badge = $('#globalOSSDirtyBadge');
+  if (badge) badge.style.display = 'none';
+  var btn = $('#globalOSSSaveBtn');
+  if (btn) {
+    btn.style.background = '';
+    btn.style.borderColor = '';
+    btn.textContent = '保存 OSS 配置';
+  }
+}
+
+// 保存全局 OSS 配置
+async function saveGlobalOSSConfig() {
+  var cfg = {
+    endpoint:  $('#globalOSSEndpoint').value.trim(),
+    bucket:    $('#globalOSSBucket').value.trim(),
+    region:    $('#globalOSSRegion').value.trim(),
+    access_key: $('#globalOSSAK').value.trim(),
+    secret_key: $('#globalOSSSK').value.trim()
+  };
+
+  try {
+    const res = await API.put('/backup/global-oss', cfg);
+    if (res.code === 0) {
+      clearGlobalOSSDirty();
+      $('#globalOSSMsg').textContent = '✅ 已保存';
+      $('#globalOSSMsg').style.color = 'var(--primary)';
+      // 刷新所有行的存储摘要（bucket 变了）
+      document.querySelectorAll('.auto-backup-row').forEach(function(row) {
+        var dsId = row.getAttribute('data-ds-id');
+        if (dsId) updateStorageSummary(parseInt(dsId));
+      });
+    } else {
+      $('#globalOSSMsg').textContent = '❌ ' + (res.message || '保存失败');
+      $('#globalOSSMsg').style.color = 'var(--danger)';
+    }
+  } catch (err) {
+    $('#globalOSSMsg').textContent = '❌ 网络错误';
+    $('#globalOSSMsg').style.color = 'var(--danger)';
+  }
+  setTimeout(function() { $('#globalOSSMsg').textContent = ''; }, 5000);
 }
 
 // 删除单行配置

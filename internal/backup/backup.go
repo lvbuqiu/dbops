@@ -2,8 +2,8 @@ package backup
 
 import (
 	"archive/zip"
-	"bytes"
 	"dbops/internal/config"
+	"dbops/internal/logger"
 	"dbops/internal/model"
 	"dbops/internal/store"
 	"fmt"
@@ -19,6 +19,7 @@ import (
 	"github.com/aws/aws-sdk-go/aws/credentials"
 	"github.com/aws/aws-sdk-go/aws/session"
 	"github.com/aws/aws-sdk-go/service/s3"
+	"github.com/aws/aws-sdk-go/service/s3/s3manager"
 	"github.com/robfig/cron/v3"
 )
 
@@ -180,7 +181,13 @@ func executeBackup(rec *model.BackupRecord, ds *model.Datasource, method BackupM
 	rec.StartedAt = &now
 	_ = store.UpdateBackupRecord(rec)
 
-	// 确保备份目录存在
+	// 判断是否为远程数据源（优先走 SSH 远程备份）
+	if ds.IsRemote() && ds.SSHHasAuth() {
+		executeBackupRemote(rec, ds, method)
+		return
+	}
+
+	// === 本地备份流程 ===
 	parentDir := filepath.Dir(rec.BackupPath)
 	if err := os.MkdirAll(parentDir, 0755); err != nil {
 		finishBackup(rec, 0, fmt.Errorf("创建备份目录失败: %w", err))
@@ -194,7 +201,7 @@ func executeBackup(rec *model.BackupRecord, ds *model.Datasource, method BackupM
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = &stderrBuf
 
-	fmt.Printf("[备份] 开始备份: 方法=%s, 数据源=%s, 目标=%s\n", method.Name(), ds.Name, rec.BackupPath)
+	logger.Module("backup").Info().Msgf("开始备份: 方法=%s, 数据源=%s, 目标=%s\n", method.Name(), ds.Name, rec.BackupPath)
 	startTime := time.Now()
 
 	if err := cmd.Run(); err != nil {
@@ -207,14 +214,14 @@ func executeBackup(rec *model.BackupRecord, ds *model.Datasource, method BackupM
 	}
 
 	elapsed := time.Since(startTime)
-	fmt.Printf("[备份] 备份完成: 方法=%s, 数据源=%s, 耗时=%s\n", method.Name(), ds.Name, elapsed.Round(time.Second))
+	logger.Module("backup").Info().Msgf("备份完成: 方法=%s, 数据源=%s, 耗时=%s\n", method.Name(), ds.Name, elapsed.Round(time.Second))
 
 	// 压缩备份为 zip
 	zipPath := rec.BackupPath + ".zip"
-	fmt.Printf("[备份] 开始压缩: %s\n", zipPath)
+	logger.Module("backup").Info().Msgf("开始压缩: %s\n", zipPath)
 	if err := compressToZip(rec.BackupPath, zipPath); err != nil {
 		// 压缩失败不视为备份失败，保留原始文件
-		fmt.Printf("[备份] 压缩失败（保留原始文件）: %v\n", err)
+		logger.Module("backup").Error().Msgf("压缩失败（保留原始文件）: %v\n", err)
 		var size int64
 		if method.Name() == "mysqldump" {
 			size, _ = fileSize(rec.BackupPath)
@@ -231,22 +238,23 @@ func executeBackup(rec *model.BackupRecord, ds *model.Datasource, method BackupM
 	// 更新路径和大小
 	rec.BackupPath = zipPath
 	size, _ := fileSize(zipPath)
-	fmt.Printf("[备份] 压缩完成: 原始→%s, 压缩后=%s\n", zipPath, formatSize(size))
+	logger.Module("backup").Info().Msgf("压缩完成: 原始→%s, 压缩后=%s\n", zipPath, formatSize(size))
 
-	// 判断是否需要上传到 OSS（读取该数据源的独立存储配置）
+	// 判断是否需要上传到 OSS（使用全局 OSS 配置）
 	abItem := config.GetAutoBackupItem(ds.ID)
 	if abItem != nil && abItem.StorageType == "oss" {
-		if abItem.OSSEndpoint == "" || abItem.OSSBucket == "" {
-			fmt.Printf("[备份] OSS 配置不完整（endpoint=%q, bucket=%q），保留本地文件\n", abItem.OSSEndpoint, abItem.OSSBucket)
-		} else if abItem.OSSAccessKey == "" || abItem.OSSSecretKey == "" {
-			fmt.Printf("[备份] OSS 配置不完整（缺少 AK/SK），保留本地文件\n")
+		ossCfg := config.Cfg.Backup.GlobalOSS
+		if ossCfg.Endpoint == "" || ossCfg.Bucket == "" {
+			logger.Module("backup").Warn().Msgf("全局 OSS 配置不完整（endpoint=%q, bucket=%q），保留本地文件\n", ossCfg.Endpoint, ossCfg.Bucket)
+		} else if ossCfg.AccessKey == "" || ossCfg.SecretKey == "" {
+			logger.Module("backup").Warn().Msg("全局 OSS 配置不完整（缺少 AK/SK），保留本地文件")
 		} else {
-			fmt.Printf("[备份] 存储类型为 OSS，开始上传...\n")
+			logger.Module("backup").Info().Msg("存储类型为 OSS，开始上传...")
 			ossURL, err := uploadToOSS(zipPath, rec, abItem)
 			if err != nil {
-				fmt.Printf("[备份] OSS 上传失败（保留本地文件）: %v\n", err)
+				logger.Module("backup").Error().Msgf("OSS 上传失败（保留本地文件）: %v\n", err)
 			} else {
-				fmt.Printf("[备份] OSS 上传成功: %s\n", ossURL)
+				logger.Module("backup").Info().Msgf("OSS 上传成功: %s\n", ossURL)
 				_ = os.Remove(zipPath)
 				rec.BackupPath = ossURL
 			}
@@ -254,6 +262,31 @@ func executeBackup(rec *model.BackupRecord, ds *model.Datasource, method BackupM
 	}
 
 	finishBackup(rec, size, nil)
+}
+
+// executeBackupRemote 通过 SSH 在远程源机器上执行备份
+// 备份文件落地在源机器的 local_dir / backup_dir
+func executeBackupRemote(rec *model.BackupRecord, ds *model.Datasource, method BackupMethod) {
+	info, err := prepareRemoteBackup(ds, method, rec.BackupPath)
+	if err != nil {
+		finishBackup(rec, 0, err)
+		return
+	}
+
+	startTime := time.Now()
+	logger.Module("backup").Info().Msgf("开始远程备份: 方法=%s, 数据源=%s, 目标=%s (远程)\n", method.Name(), ds.Name, rec.BackupPath)
+
+	if err := executeRemoteBackup(ds, info); err != nil {
+		finishBackup(rec, 0, err)
+		return
+	}
+
+	elapsed := time.Since(startTime)
+	logger.Module("backup").Info().Msgf("远程备份完成: 方法=%s, 数据源=%s, 耗时=%s, 远程路径=%s",
+		method.Name(), ds.Name, elapsed.Round(time.Second), rec.BackupPath)
+
+	// 远程后处理：压缩→下载到本地→清理远程→OSS上传
+	sshPostProcessRemote(rec, ds, method)
 }
 
 // finishBackup 完成备份，更新状态
@@ -265,7 +298,7 @@ func finishBackup(rec *model.BackupRecord, size int64, err error) {
 	if err != nil {
 		rec.Status = "failed"
 		rec.ErrorMessage = err.Error()
-		fmt.Printf("[备份] 备份失败: ID=%d, 错误=%v\n", rec.ID, err)
+		logger.Module("backup").Error().Msgf("备份失败: ID=%d, 错误=%v\n", rec.ID, err)
 
 		// 清理失败的备份文件
 		if rec.BackupPath != "" {
@@ -273,7 +306,7 @@ func finishBackup(rec *model.BackupRecord, size int64, err error) {
 		}
 	} else {
 		rec.Status = "success"
-		fmt.Printf("[备份] 备份成功: ID=%d, 方法=%s, 大小=%s\n", rec.ID, rec.BackupMethod, formatSize(size))
+		logger.Module("backup").Info().Msgf("备份成功: ID=%d, 方法=%s, 大小=%s\n", rec.ID, rec.BackupMethod, formatSize(size))
 	}
 
 	_ = store.UpdateBackupRecord(rec)
@@ -288,12 +321,30 @@ func CleanExpiredBackups() (int, error) {
 
 	cleaned := 0
 	for _, rec := range expired {
-		fmt.Printf("[清理] 删除过期备份: ID=%d, 路径=%s, 保留=%d天\n", rec.ID, rec.BackupPath, rec.RetentionDays)
+		logger.Module("cleanup").Info().Msgf("删除过期备份: ID=%d, 路径=%s, 保留=%d天\n", rec.ID, rec.BackupPath, rec.RetentionDays)
 
 		if rec.BackupPath != "" {
-			if err := os.RemoveAll(rec.BackupPath); err != nil {
-				fmt.Printf("[清理] 删除备份文件失败: %v\n", err)
-				continue
+			if strings.HasPrefix(rec.BackupPath, "s3://") {
+				// OSS 备份：通过 S3 API 删除对象
+				if err := deleteFromOSS(rec.BackupPath); err != nil {
+					logger.Module("cleanup").Error().Msgf("OSS 删除失败: %v\n", err)
+					continue
+				}
+			} else {
+				// 判断是否为远程数据源的备份（路径在源机器上，需要用 SSH 删除）
+				ds, _ := store.GetDatasourceByID(rec.DatasourceID)
+				if ds != nil && ds.IsRemote() && ds.SSHHasAuth() {
+					logger.Module("cleanup").Info().Msgf("远程备份，通过 SSH 删除: 主机=%s, 路径=%s\n", ds.SSHHost, rec.BackupPath)
+					if err := sshRemoveRemote(ds, rec.BackupPath); err != nil {
+						logger.Module("cleanup").Error().Msgf("远程删除备份文件失败: %v\n", err)
+						continue
+					}
+				} else {
+					if err := os.RemoveAll(rec.BackupPath); err != nil {
+						logger.Module("cleanup").Error().Msgf("删除本地备份文件失败: %v\n", err)
+						continue
+					}
+				}
 			}
 		}
 
@@ -319,7 +370,13 @@ func DeleteBackup(id int) error {
 	}
 
 	if rec.BackupPath != "" {
-		_ = os.RemoveAll(rec.BackupPath)
+		if strings.HasPrefix(rec.BackupPath, "s3://") {
+			if err := deleteFromOSS(rec.BackupPath); err != nil {
+				logger.Module("cleanup").Error().Msgf("OSS 删除失败: %v\n", err)
+			}
+		} else {
+			_ = os.RemoveAll(rec.BackupPath)
+		}
 	}
 
 	return store.DeleteBackupRecord(id)
@@ -354,15 +411,27 @@ func StartAutoBackupScheduler() {
 			runAutoBackup(dsID)
 		})
 		if err != nil {
-			fmt.Printf("[调度] 数据源 %d Cron 注册失败: %v\n", dsID, err)
+			logger.Module("scheduler").Error().Msgf("数据源 %d Cron 注册失败: %v\n", dsID, err)
 		} else {
 			autoBackupEntryIDs[dsID] = id
-			fmt.Printf("[调度] 数据源 %d 自动备份已启用: cron=%s\n", dsID, item.CronExpression)
+			logger.Module("scheduler").Info().Msgf("数据源 %d 自动备份已启用: cron=%s\n", dsID, item.CronExpression)
 		}
 	}
 
 	autoBackupCron.Start()
-	fmt.Printf("[调度] 自动备份 Cron 调度器已启动，共 %d 个数据源\n", len(autoBackupEntryIDs))
+	logger.Module("scheduler").Info().Msgf("自动备份 Cron 调度器已启动，共 %d 个数据源\n", len(autoBackupEntryIDs))
+
+	// 每日凌晨 3 点清理过期备份（全局，所有数据源统一处理）
+	autoBackupCron.AddFunc("0 3 * * *", func() {
+		logger.Module("scheduler").Info().Msg("开始每日过期备份清理...")
+		n, err := CleanExpiredBackups()
+		if err != nil {
+			logger.Module("scheduler").Error().Msgf("过期备份清理失败: %v\n", err)
+		} else if n > 0 {
+			logger.Module("scheduler").Info().Msgf("过期备份清理完成，共清理 %d 条\n", n)
+		}
+	})
+	logger.Module("scheduler").Info().Msg("过期备份清理任务已注册: 每日 03:00")
 }
 
 // StopAutoBackupScheduler 停止调度器
@@ -383,7 +452,7 @@ func ReloadAutoBackupSchedule(datasourceID int) {
 	defer autoBackupMu.Unlock()
 
 	if autoBackupCron == nil {
-		fmt.Println("[调度] 调度器未启动，跳过重载")
+		logger.Module("scheduler").Warn().Msg("调度器未启动，跳过重载")
 		return
 	}
 
@@ -400,15 +469,15 @@ func ReloadAutoBackupSchedule(datasourceID int) {
 					runAutoBackup(datasourceID)
 				})
 				if err != nil {
-					fmt.Printf("[调度] 数据源 %d Cron 重载失败: %v\n", datasourceID, err)
+					logger.Module("scheduler").Error().Msgf("数据源 %d Cron 重载失败: %v\n", datasourceID, err)
 					return
 				}
 				autoBackupEntryIDs[datasourceID] = id
-				fmt.Printf("[调度] 数据源 %d 自动备份已更新: cron=%s\n", datasourceID, item.CronExpression)
+				logger.Module("scheduler").Info().Msgf("数据源 %d 自动备份已更新: cron=%s\n", datasourceID, item.CronExpression)
 				return
 			}
 		}
-		fmt.Printf("[调度] 数据源 %d 自动备份已停用\n", datasourceID)
+		logger.Module("scheduler").Info().Msgf("数据源 %d 自动备份已停用\n", datasourceID)
 		return
 	}
 
@@ -427,13 +496,13 @@ func ReloadAutoBackupSchedule(datasourceID int) {
 			runAutoBackup(dsID)
 		})
 		if err != nil {
-			fmt.Printf("[调度] 数据源 %d Cron 重载失败: %v\n", dsID, err)
+			logger.Module("scheduler").Error().Msgf("数据源 %d Cron 重载失败: %v\n", dsID, err)
 			continue
 		}
 		autoBackupEntryIDs[dsID] = id
-		fmt.Printf("[调度] 数据源 %d 自动备份已更新: cron=%s\n", dsID, item.CronExpression)
+		logger.Module("scheduler").Info().Msgf("数据源 %d 自动备份已更新: cron=%s\n", dsID, item.CronExpression)
 	}
-	fmt.Printf("[调度] 自动备份已重载，共 %d 个数据源\n", len(autoBackupEntryIDs))
+	logger.Module("scheduler").Info().Msgf("自动备份已重载，共 %d 个数据源\n", len(autoBackupEntryIDs))
 }
 
 // GetNextAutoBackupTimes 返回所有已启用数据源的下次自动备份时间
@@ -495,19 +564,19 @@ func runAutoBackup(dsID int) {
 
 	ds, err := store.GetDatasourceByID(dsID)
 	if err != nil || ds == nil {
-		fmt.Printf("[调度] 查询数据源失败: id=%d, err=%v\n", dsID, err)
+		logger.Module("scheduler").Error().Msgf("查询数据源失败: id=%d, err=%v\n", dsID, err)
 		return
 	}
 	if ds.Type != "mysql" {
 		return
 	}
 
-	fmt.Printf("[调度] Cron 触发自动备份: 数据源=%s (id=%d), 方法=%s, cron=%s\n",
+	logger.Module("scheduler").Info().Msgf("Cron 触发自动备份: 数据源=%s (id=%d), 方法=%s, cron=%s",
 		ds.Name, dsID, item.Method, item.CronExpression)
 
 	_, err = RunBackup(ds, item.Method, item.RetentionDays, "")
 	if err != nil {
-		fmt.Printf("[调度] 自动备份启动失败: %v\n", err)
+		logger.Module("scheduler").Error().Msgf("自动备份启动失败: %v\n", err)
 	}
 }
 
@@ -650,31 +719,32 @@ func addToZip(w *zip.Writer, filePath, zipName string, fi os.FileInfo) error {
 
 // ===================== OSS 上传 =====================
 
-// uploadToOSS 将备份文件上传到 OSS（兼容 S3 协议：COS / OSS / MinIO / AWS S3）
-// 使用该数据源独立配置的 OSS 参数
+// uploadToOSS 将备份文件流式分段上传到 OSS（兼容 S3 协议：COS / OSS / MinIO / AWS S3）
+// 使用 s3manager.Uploader 分段上传，内存恒定（~5-10MB），支持大文件
+// 使用全局 OSS 配置
 // 返回 OSS 访问 URL
 func uploadToOSS(localPath string, rec *model.BackupRecord, abItem *config.AutoBackupItem) (string, error) {
-	// 读取本地文件
-	fileData, err := os.ReadFile(localPath)
+	// 流式打开文件
+	file, err := os.Open(localPath)
 	if err != nil {
-		return "", fmt.Errorf("读取备份文件失败: %w", err)
+		return "", fmt.Errorf("打开备份文件失败: %w", err)
 	}
+	defer file.Close()
 
-	// 创建 S3 会话（兼容 COS/OSS/MinIO），使用该数据源自己的 OSS 配置
-	useSSL := strings.HasPrefix(abItem.OSSEndpoint, "https")
-	sess, err := session.NewSession(&aws.Config{
-		Endpoint:         aws.String(abItem.OSSEndpoint),
-		Region:           aws.String(abItem.OSSRegion),
-		Credentials:      credentials.NewStaticCredentials(abItem.OSSAccessKey, abItem.OSSSecretKey, ""),
-		S3ForcePathStyle: aws.Bool(true),
-		DisableSSL:       aws.Bool(!useSSL),
-	})
+	// 获取文件大小
+	fi, err := file.Stat()
+	if err != nil {
+		return "", fmt.Errorf("获取文件信息失败: %w", err)
+	}
+	fileSize := fi.Size()
+
+	ossCfg := config.Cfg.Backup.GlobalOSS
+	sess, err := createOSSSession(ossCfg)
 	if err != nil {
 		return "", fmt.Errorf("创建 OSS 会话失败: %w", err)
 	}
-	client := s3.New(sess)
 
-	// 构造 OSS 对象路径: path_prefix/datasource_name/2026-06-15/xxx.zip
+	// 构造 OSS 对象路径: path_prefix/datasource_name/2006-01-02/xxx.zip
 	dateDir := time.Now().Format("2006-01-02")
 	objectKey := fmt.Sprintf("%s%s/%s/%s",
 		abItem.OSSPathPrefix,
@@ -683,21 +753,154 @@ func uploadToOSS(localPath string, rec *model.BackupRecord, abItem *config.AutoB
 		filepath.Base(localPath),
 	)
 
-	// 上传到 OSS
-	_, err = client.PutObject(&s3.PutObjectInput{
-		Bucket:      aws.String(abItem.OSSBucket),
+	// 流式分段上传（内存恒定，大文件不会 OOM）
+	uploader := s3manager.NewUploader(sess)
+	_, err = uploader.Upload(&s3manager.UploadInput{
+		Bucket:      aws.String(ossCfg.Bucket),
 		Key:         aws.String(objectKey),
-		Body:        bytes.NewReader(fileData),
+		Body:        file,
 		ContentType: aws.String("application/zip"),
 	})
 	if err != nil {
 		return "", fmt.Errorf("上传 OSS 失败: %w", err)
 	}
 
-	fmt.Printf("[OSS] 上传完成: bucket=%s, key=%s, size=%d\n",
-		abItem.OSSBucket, objectKey, len(fileData))
+	logger.Module("oss").Info().Msgf("上传完成: bucket=%s, key=%s, size=%d",
+		ossCfg.Bucket, objectKey, fileSize)
 
 	// 构造访问 URL
-	ossURL := fmt.Sprintf("s3://%s/%s", abItem.OSSBucket, objectKey)
+	ossURL := fmt.Sprintf("s3://%s/%s", ossCfg.Bucket, objectKey)
 	return ossURL, nil
+}
+
+// ===================== 源机器直传 OSS =====================
+
+// sshUploadDirectToOSS 在远程源机器上通过 curl + 预签名 URL 直接上传到 OSS
+// 数据流：源机器 → OSS，完全不经过 dbops
+func sshUploadDirectToOSS(ds *model.Datasource, remoteZipPath string, rec *model.BackupRecord, abItem *config.AutoBackupItem) (string, error) {
+	ossCfg := config.Cfg.Backup.GlobalOSS
+	// 构造 OSS 对象路径
+	dateDir := time.Now().Format("2006-01-02")
+	zipFileName := filepath.Base(remoteZipPath)
+	objectKey := fmt.Sprintf("%s%s/%s/%s",
+		abItem.OSSPathPrefix,
+		strings.ReplaceAll(rec.DatasourceName, " ", "_"),
+		dateDir,
+		zipFileName,
+	)
+
+	// 生成预签名 PUT URL（30 分钟有效期，足够大文件上传）
+	presignedURL, err := generatePresignedUploadURL(objectKey)
+	if err != nil {
+		return "", fmt.Errorf("生成预签名URL失败: %w", err)
+	}
+
+	logger.Module("ssh").Info().Msgf("预签名 URL 已生成: key=%s\n", objectKey)
+
+	// SSH 连接到源机器，执行 curl 上传
+	client, err := sshConnect(ds)
+	if err != nil {
+		return "", fmt.Errorf("SSH 连接失败: %w", err)
+	}
+	defer client.Close()
+
+	// curl -X PUT -T 文件 -H 内容类型 预签名URL
+	curlCmd := fmt.Sprintf("curl -fsS -X PUT -T '%s' -H 'Content-Type: application/zip' '%s' 2>&1",
+		remoteZipPath, presignedURL)
+
+	logger.Module("ssh").Info().Msgf("源机器直传 OSS: %s\n", curlCmd)
+	startTime := time.Now()
+
+	output, err := sshRunCommand(client, curlCmd)
+	elapsed := time.Since(startTime)
+
+	if err != nil {
+		if output != "" {
+			return "", fmt.Errorf("远程上传 OSS 失败 (耗时 %s): %w\n[response] %s",
+				elapsed.Round(time.Second), err, strings.TrimSpace(output))
+		}
+		return "", fmt.Errorf("远程上传 OSS 失败 (耗时 %s): %w", elapsed.Round(time.Second), err)
+	}
+
+	logger.Module("ssh").Info().Msgf("OSS 直传完成: 耗时=%s\n", elapsed.Round(time.Second))
+
+	ossURL := fmt.Sprintf("s3://%s/%s", ossCfg.Bucket, objectKey)
+	return ossURL, nil
+}
+
+// generatePresignedUploadURL 生成 S3 预签名 PUT 上传 URL（使用全局 OSS 配置）
+func generatePresignedUploadURL(objectKey string) (string, error) {
+	ossCfg := config.Cfg.Backup.GlobalOSS
+	sess, err := createOSSSession(ossCfg)
+	if err != nil {
+		return "", fmt.Errorf("创建 OSS 会话失败: %w", err)
+	}
+
+	client := s3.New(sess)
+	req, _ := client.PutObjectRequest(&s3.PutObjectInput{
+		Bucket:      aws.String(ossCfg.Bucket),
+		Key:         aws.String(objectKey),
+		ContentType: aws.String("application/zip"),
+	})
+
+	// 30 分钟有效期
+	presignedURL, err := req.Presign(30 * time.Minute)
+	if err != nil {
+		return "", fmt.Errorf("生成预签名URL失败: %w", err)
+	}
+
+	return presignedURL, nil
+}
+
+// ===================== OSS 删除 =====================
+
+// deleteFromOSS 从 OSS 删除对象，ossURL 格式: s3://bucket/objectKey
+func deleteFromOSS(ossURL string) error {
+	bucket, key := parseOSSUrl(ossURL)
+	if bucket == "" || key == "" {
+		return fmt.Errorf("无效的 OSS URL: %s", ossURL)
+	}
+
+	ossCfg := config.Cfg.Backup.GlobalOSS
+	sess, err := createOSSSession(ossCfg)
+	if err != nil {
+		return fmt.Errorf("创建 OSS 会话失败: %w", err)
+	}
+
+	client := s3.New(sess)
+	_, err = client.DeleteObject(&s3.DeleteObjectInput{
+		Bucket: aws.String(bucket),
+		Key:    aws.String(key),
+	})
+	if err != nil {
+		return fmt.Errorf("OSS DeleteObject 失败 (bucket=%s, key=%s): %w", bucket, key, err)
+	}
+
+	logger.Module("oss").Info().Msgf("已删除对象: bucket=%s, key=%s\n", bucket, key)
+	return nil
+}
+
+// parseOSSUrl 解析 s3://bucket/key 格式的 URL
+func parseOSSUrl(ossURL string) (bucket, key string) {
+	s := strings.TrimPrefix(ossURL, "s3://")
+	if s == ossURL || s == "" {
+		return "", ""
+	}
+	idx := strings.Index(s, "/")
+	if idx < 0 {
+		return s, ""
+	}
+	return s[:idx], s[idx+1:]
+}
+
+// createOSSSession 使用全局 OSS 配置创建 S3 会话
+func createOSSSession(cfg config.OSSConfig) (*session.Session, error) {
+	useSSL := strings.HasPrefix(cfg.Endpoint, "https")
+	return session.NewSession(&aws.Config{
+		Endpoint:         aws.String(cfg.Endpoint),
+		Region:           aws.String(cfg.Region),
+		Credentials:      credentials.NewStaticCredentials(cfg.AccessKey, cfg.SecretKey, ""),
+		S3ForcePathStyle: aws.Bool(true),
+		DisableSSL:       aws.Bool(!useSSL),
+	})
 }

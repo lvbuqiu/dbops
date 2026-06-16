@@ -1,0 +1,42 @@
+# Git
+.git/
+.gitignore
+
+# 编译产物
+*.exe
+*.exe~
+dbops
+server
+
+# 日志
+*.log
+logs/
+
+# 本地备份
+backups/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# 环境变量文件
+.env
+.env.*
+
+# 本地配置文件（含密码）
+config/config.yaml
+
+# 文档
+README.md
+LICENSE
+
+# 临时文件
+*.tmp
+*.bak
+*~

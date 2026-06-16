@@ -1,0 +1,59 @@
+version: "3.8"
+
+services:
+  # ========== MySQL 元数据库 ==========
+  mysql:
+    image: mysql:8.0
+    container_name: dbops-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${DBOPS_META_PASSWORD:-RootPass123!}
+      MYSQL_DATABASE: dbops_meta
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./initdb:/docker-entrypoint-initdb.d   # 初始化脚本（可选）
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-p${DBOPS_META_PASSWORD:-RootPass123!}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    networks:
+      - dbops-net
+
+  # ========== dbops 应用 ==========
+  dbops:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: dbops:latest
+    container_name: dbops-app
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+    environment:
+      # 元数据库密码（覆盖 config.docker.yaml 中的 CHANGE_ME）
+      DBOPS_META_PASSWORD: ${DBOPS_META_PASSWORD:-RootPass123!}
+      # 其他可选环境变量
+      DBOPS_ENCRYPTION_KEY: ${DBOPS_ENCRYPTION_KEY:-dbops-enc-key-2026-change-me}
+      DBOPS_OSS_ACCESS_KEY: ${DBOPS_OSS_ACCESS_KEY:-}
+      DBOPS_OSS_SECRET_KEY: ${DBOPS_OSS_SECRET_KEY:-}
+    ports:
+      - "8080:8080"
+    volumes:
+      - backups:/app/backups
+      - logs:/app/logs
+    networks:
+      - dbops-net
+
+volumes:
+  mysql_data:
+  backups:
+  logs:
+
+networks:
+  dbops-net:
+    driver: bridge

@@ -1,0 +1,31 @@
+# dbops Docker 配置 — 容器内默认值
+# 敏感信息（密码、密钥）请通过环境变量注入：
+#   DBOPS_META_PASSWORD      — 元数据库密码
+#   DBOPS_OSS_ACCESS_KEY     — OSS AccessKey
+#   DBOPS_OSS_SECRET_KEY     — OSS SecretKey
+#   DBOPS_ENCRYPTION_KEY     — 数据源密码加密密钥
+
+server:
+  port: 8080
+
+meta_db:
+  host: mysql          # docker-compose 服务名
+  port: 3306
+  user: root
+  password: "CHANGE_ME"
+  database: dbops_meta
+
+jwt:
+  secret: "dbops-secret-key-2026"
+  expire_hours: 24
+
+encryption_key: "dbops-enc-key-2026-change-me"
+
+max_result_rows: 5000
+sql_timeout: 30
+
+backup:
+  backup_dir: "/app/backups"
+  xtrabackup_path: "xtrabackup"
+  mysqldump_path: "mysqldump"
+  retention_days: 30

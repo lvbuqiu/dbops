@@ -18,13 +18,38 @@ import (
 func GetBackupConfig(c *gin.Context) {
 	methods := backup.CheckAllMethods()
 	nextRuns := backup.GetNextAutoBackupTimes()
+
+	// 为每个自动备份数据源附加工具可用性（含远程检测）
+	dsToolStatus := make(map[int]gin.H)
+	for _, item := range config.Cfg.Backup.AutoBackup {
+		ds, err := store.GetDatasourceByID(item.DatasourceID)
+		if err != nil || ds == nil {
+			continue
+		}
+		status := gin.H{"is_remote": ds.IsRemote()}
+		if ds.IsRemote() && ds.SSHHasAuth() {
+			// 远程数据源：尝试 SSH 检测远程工具（短超时 5s），失败则标记 unknown
+			rm := backup.CheckRemoteMethods(ds)
+			status["mysqldump"] = gin.H{"ready": rm["mysqldump"].Ready, "info": rm["mysqldump"].Info}
+			status["xtrabackup"] = gin.H{"ready": rm["xtrabackup"].Ready, "info": rm["xtrabackup"].Info}
+		} else {
+			// 本地数据源：使用本机检测结果
+			status["mysqldump"] = gin.H{"ready": methods["mysqldump"].Ready, "info": methods["mysqldump"].Info}
+			status["xtrabackup"] = gin.H{"ready": methods["xtrabackup"].Ready, "info": methods["xtrabackup"].Info}
+		}
+		dsToolStatus[item.DatasourceID] = status
+	}
+
 	resp := gin.H{
-		"code": 0,
+		"code":    0,
+		"message": "ok",
 		"data": gin.H{
 			"backup_dir":       config.Cfg.Backup.BackupDir,
 			"retention_days":   config.Cfg.Backup.RetentionDays,
+			"global_oss":       config.Cfg.Backup.GlobalOSS,
 			"auto_backup":      config.Cfg.Backup.AutoBackup,
 			"next_runs":        nextRuns,
+			"ds_tool_status":   dsToolStatus,
 			"available_methods": map[string]interface{}{
 				"xtrabackup": gin.H{
 					"ready": methods["xtrabackup"].Ready,
@@ -84,7 +109,11 @@ func UpdateAutoBackupConfigHandler(c *gin.Context) {
 			break
 		}
 	}
-	c.JSON(http.StatusOK, gin.H{"code": 0, "message": msg, "next_runs": nextRuns})
+	c.JSON(http.StatusOK, gin.H{
+		"code":    0,
+		"message": msg,
+		"data":    gin.H{"next_runs": nextRuns},
+	})
 
 	_ = store.CreateAuditLog(&model.AuditLog{
 		Username:  c.GetString("username"),
@@ -248,7 +277,7 @@ func ListBackups(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{"code": 0, "data": result})
+	c.JSON(http.StatusOK, gin.H{"code": 0, "message": "ok", "data": result})
 }
 
 // GetBackupDetail 获取备份详情
@@ -270,7 +299,7 @@ func GetBackupDetail(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{"code": 0, "data": rec})
+	c.JSON(http.StatusOK, gin.H{"code": 0, "message": "ok", "data": rec})
 }
 
 // DeleteBackup 删除备份记录和文件
@@ -288,4 +317,64 @@ func DeleteBackup(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{"code": 0, "message": "备份已删除"})
+}
+
+// TestSSHHandler 测试 SSH 连接
+// POST /api/ssh/test
+func TestSSHHandler(c *gin.Context) {
+	var req struct {
+		SSHHost     string `json:"ssh_host"`
+		SSHPort     int    `json:"ssh_port"`
+		SSHUser     string `json:"ssh_user"`
+		SSHPassword string `json:"ssh_password"`
+		SSHKeyPath  string `json:"ssh_key_path"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"code": 1, "message": "参数错误: " + err.Error()})
+		return
+	}
+
+	if req.SSHHost == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"code": 1, "message": "SSH 主机不能为空"})
+		return
+	}
+	if req.SSHUser == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"code": 1, "message": "SSH 用户不能为空"})
+		return
+	}
+	if req.SSHPassword == "" && req.SSHKeyPath == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"code": 1, "message": "需要提供 SSH 密码或私钥路径"})
+		return
+	}
+
+	ds := &model.Datasource{
+		SSHHost:     req.SSHHost,
+		SSHPort:     req.SSHPort,
+		SSHUser:     req.SSHUser,
+		SSHPassword: req.SSHPassword,
+		SSHKeyPath:  req.SSHKeyPath,
+	}
+
+	if err := backup.TestSSHConnection(ds); err != nil {
+		c.JSON(http.StatusOK, gin.H{"code": 1, "message": "SSH 连接失败: " + err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{"code": 0, "message": "SSH 连接成功"})
+}
+
+// SaveGlobalOSSConfigHandler 保存全局 OSS 配置
+func SaveGlobalOSSConfigHandler(c *gin.Context) {
+	var body config.OSSConfig
+	if err := c.ShouldBindJSON(&body); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"code": 1, "message": "请求参数无效: " + err.Error()})
+		return
+	}
+
+	if err := config.SaveGlobalOSSConfig(body); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"code": 1, "message": "保存全局 OSS 配置失败: " + err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{"code": 0, "message": "全局 OSS 配置已保存", "data": body})
 }

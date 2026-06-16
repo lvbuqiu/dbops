@@ -26,6 +26,25 @@ type Datasource struct {
 	Password  string    `json:"password"` // 密码（加密存储，响应中会清除）
 	CreatedBy string    `json:"created_by"` // 创建人
 	CreatedAt time.Time `json:"created_at"`
+	// SSH 远程执行配置（用于在源机器上执行备份，备份文件落地在源机器）
+	SSHHost     string `json:"ssh_host,omitempty"`     // SSH 主机地址
+	SSHPort     int    `json:"ssh_port,omitempty"`     // SSH 端口，默认 22
+	SSHUser     string `json:"ssh_user,omitempty"`     // SSH 用户名
+	SSHPassword string `json:"ssh_password,omitempty"` // SSH 密码（加密存储，响应中清除）
+	SSHKeyPath  string `json:"ssh_key_path,omitempty"` // SSH 私钥路径（与密码二选一）
+}
+
+// IsRemote 判断是否为远程数据源（需通过SSH在源机执行备份）
+func (ds *Datasource) IsRemote() bool {
+	if ds.Host == "" || ds.Host == "localhost" || ds.Host == "127.0.0.1" || ds.Host == "::1" {
+		return false
+	}
+	return ds.SSHHost != "" || ds.SSHUser != ""
+}
+
+// SSHHasAuth 判断 SSH 配置是否完整（有认证凭据）
+func (ds *Datasource) SSHHasAuth() bool {
+	return ds.SSHHost != "" && ds.SSHUser != "" && (ds.SSHPassword != "" || ds.SSHKeyPath != "")
 }
 
 // ===================== 审计日志模型 =====================
